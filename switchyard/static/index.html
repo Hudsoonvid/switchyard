@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Switchyard · your AI accounts, one endpoint</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0d12'/%3E%3Cpath d='M6 24 L16 8 L26 24' stroke='%237cf' stroke-width='3' fill='none'/%3E%3Cpath d='M11 16 H21' stroke='%23f7c' stroke-width='3'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div id="login" class="login hidden">
+    <form id="login-form" class="login-card">
+      <div class="logo big"><span class="rail"></span>Switchyard</div>
+      <p class="muted">One endpoint. All your accounts.</p>
+      <input id="password" type="password" placeholder="Dashboard password" autocomplete="current-password" autofocus>
+      <button class="btn primary wide" type="submit">Enter the yard</button>
+      <p class="muted small">First run? The password is in <code>data/FIRST_RUN.txt</code> and in the startup log.</p>
+      <p id="login-error" class="error"></p>
+    </form>
+  </div>
+
+  <div id="shell" class="shell hidden">
+    <aside class="side">
+      <div class="logo"><span class="rail"></span>Switchyard</div>
+      <nav id="nav">
+        <a href="#overview" data-view="overview"><i>◎</i>Overview</a>
+        <a href="#accounts" data-view="accounts"><i>⛁</i>Accounts</a>
+        <a href="#keys" data-view="keys"><i>⚿</i>Router keys</a>
+        <a href="#playground" data-view="playground"><i>✦</i>Playground</a>
+        <a href="#route" data-view="route"><i>⤳</i>Route explainer</a>
+        <a href="#logs" data-view="logs"><i>≡</i>Request log</a>
+        <a href="#apps" data-view="apps"><i>⌁</i>Use in your apps</a>
+        <a href="#settings" data-view="settings"><i>⚙</i>Settings</a>
+      </nav>
+      <div class="side-foot">
+        <div id="health" class="health"></div>
+        <button id="logout" class="btn ghost small">Log out</button>
+      </div>
+    </aside>
+    <main>
+      <div id="banner"></div>
+      <section id="view"></section>
+    </main>
+  </div>
+
+  <div id="modal" class="modal hidden"><div class="modal-card" id="modal-card"></div></div>
+  <div id="toasts" class="toasts"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

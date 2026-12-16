@@ -1,0 +1,20 @@
+# One command:  docker compose up -d
+# Then open:    http://localhost:4000
+services:
+  switchyard:
+    build: .
+    image: switchyard:latest
+    container_name: switchyard
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4000:4000"   # only this machine. Change to "4000:4000" for your LAN.
+    volumes:
+      - ./data:/data            # database, master.key, FIRST_RUN.txt live here. Back it up.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      SWITCHYARD_HOST: 0.0.0.0
+      SWITCHYARD_DATA_DIR: /data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # lets the container reach Ollama/LM Studio on your PC

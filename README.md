@@ -1,2 +1,414 @@
-# switchyard
-Open source and free AI routing
+# 🚂 Switchyard
+
+**Your own OpenRouter, for your own accounts.**
+
+Switchyard is a self-hosted AI router. You connect the AI accounts you already pay for (your personal OpenAI key, your business Anthropic key, your OpenRouter account, your Gemini, whatever) and get **one OpenAI-compatible endpoint** in front of all of them, with:
+
+- 🔀 **Merged accounts**: two OpenAI accounts? They become one pool for `openai/gpt-5`, with failover between them.
+- 🔑 **Sign in instead of pasting keys** wherever the provider officially allows it (OpenRouter, Hugging Face, Google Gemini).
+- 🧠 **Auto router**: send `model: "auto"` and it picks fast / balanced / smart / code / vision / long-context per request, from the models you actually have.
+- 🛟 **Fallbacks**: rate limited, out of credit, provider down, bad token? It quietly moves on to the next account or model. Only failures *before* the first byte, so streams never get spliced.
+- 💸 **Per-account spend tracking + budgets**: cap the business account at $50/month and it stops being used at $50.
+- 🏷️ **Tags + scoped router keys**: a key that can only ever touch accounts tagged `personal`.
+- 📊 **Dashboard**: accounts, live request log, spend charts, playground, route explainer, settings.
+- ⌨️ **Full CLI**: everything the dashboard does, from a terminal.
+- 🔒 **Encrypted at rest**: keys and tokens are Fernet-encrypted in a local SQLite file. Nothing leaves your machine except the requests you make.
+
+```
+   your apps ──► http://localhost:4000/v1  (Bearer sy-…)
+                       │
+               ┌───────┴────────┐
+               │   Switchyard   │  auto router · aliases · strategies · budgets · cooldowns
+               └─┬────┬────┬───┬┘
+                 │    │    │   │
+   OpenAI(biz)  OpenAI(personal)  OpenRouter(signed in)  Gemini(signed in)  Ollama(local) …
+```
+
+---
+
+## Contents
+
+1. [Quick start](#quick-start)
+2. [Connecting accounts (sign in vs keys)](#connecting-accounts)
+3. [Using it from your apps](#using-it-from-your-apps)
+4. [Model names and routing](#model-names-and-routing)
+5. [Business vs personal accounts](#business-vs-personal-accounts)
+6. [Dashboard tour](#dashboard-tour)
+7. [CLI reference](#cli-reference)
+8. [API reference](#api-reference)
+9. [Configuration](#configuration)
+10. [Security notes](#security-notes)
+11. [Troubleshooting](#troubleshooting)
+12. [Development](#development)
+
+---
+
+## Quick start
+
+Pick one. They all end with the dashboard at **http://localhost:4000**.
+
+**Terminal (macOS / Linux)**
+```sh
+./start.sh
+```
+
+**Windows**
+```powershell
+.\start.ps1        # or double-click start.bat
+```
+
+**Docker**
+```sh
+docker compose up -d
+docker compose logs switchyard | head -30   # shows your first-run password + router key
+```
+
+**Plain pip**
+```sh
+pip install .
+switchyard serve
+```
+
+On the first run Switchyard prints (and saves to `data/FIRST_RUN.txt`):
+
+- a **dashboard password**
+- a **default router key** (`sy-…`) for your apps
+
+Save both, then change the password in **Settings** (that also deletes `FIRST_RUN.txt`).
+
+Requirements: Python 3.10+ (or Docker). No database server, no Node, no build step.
+
+---
+
+## Connecting accounts
+
+Every account gets a **label** (`personal`, `business`, …), optional **tags**, a **priority** (lower goes first) and an optional **monthly budget**.
+
+### Who supports sign-in (researched December 2026)
+
+| Provider | How you connect | Why |
+|---|---|---|
+| **OpenRouter** | ✅ **Sign in** (zero setup) | OpenRouter's official [OAuth PKCE flow](https://openrouter.ai/docs/guides/overview/auth/oauth) is built for exactly this: you sign in on openrouter.ai, approve, and it issues a key straight to Switchyard. |
+| **Hugging Face** | ✅ **Sign in** (one-time app setup) | [Hugging Face OAuth apps](https://huggingface.co/docs/hub/oauth) can request the `inference-api` scope ("make inference requests to Inference Providers on behalf of the user"). Tokens refresh automatically. |
+| **Google Gemini** | ✅ **Sign in** (one-time Google Cloud setup) or API key | Google documents [OAuth for the Gemini API](https://ai.google.dev/gemini-api/docs/oauth). You bring your own OAuth client. |
+| **OpenAI** | 🔑 API key only | OpenAI does have "Sign in with ChatGPT", but its [terms](https://openai.com/policies/sign-in-with-chatgpt-terms/) forbid apps that "provide general-purpose API access for other tools" or that enable "splitting usage, rotating accounts", which is literally what a router is. So Switchyard doesn't use it. Use a [platform API key](https://platform.openai.com/api-keys). |
+| **Anthropic** | 🔑 API key only | Anthropic [does not allow](https://code.claude.com/docs/en/legal-and-compliance) third-party apps to use Claude.ai / Pro / Max sign-in or session tokens; developers must use [Console API keys](https://platform.claude.com/). |
+| Groq, Mistral, xAI, DeepSeek, Together, Fireworks, Cerebras | 🔑 API key | No third-party sign-in flow exists. |
+| Ollama / LM Studio / vLLM / anything OpenAI-compatible | 🏠 base URL (+ optional key) | Runs wherever you point it. |
+
+> Switchyard deliberately never scrapes consumer chat logins (ChatGPT web, Claude.ai) to power an API. Those break the providers' terms and get accounts banned.
+
+### Sign in with OpenRouter (easiest)
+
+Dashboard → **Accounts** → **OpenRouter** tile → fill label/tags → **Sign in with OpenRouter**. You land back on the dashboard connected. Or from a terminal:
+
+```sh
+switchyard connect openrouter --label personal --tags personal
+switchyard connect openrouter --label phone --headless     # no browser on this box: copy/paste a code
+```
+
+Tip: inside OpenRouter you can also add your own provider keys ("BYOK"), so one OpenRouter sign-in can already reach a lot.
+
+### Sign in with Hugging Face
+
+One-time setup (2 minutes, free):
+
+1. Go to **https://huggingface.co/settings/applications/new**
+2. Name: `Switchyard` · Homepage: anything · Scopes: tick **openid**, **profile**, **inference-api**
+3. Redirect URL: `http://localhost/oauth/huggingface/callback`
+   (HF accepts any port on `localhost` when you register it without one, so this covers the dashboard on :4000 *and* the CLI)
+   If you run Switchyard on a real domain, also add `https://your.domain/oauth/huggingface/callback`.
+4. Copy the **Client ID** (you can delete the secret to make it a public PKCE app, or paste both).
+5. Dashboard → Accounts → Hugging Face tile → paste Client ID → **Sign in with Hugging Face**.
+
+Usage is billed to your Hugging Face account (Inference Providers). Models look like `huggingface/meta-llama/Llama-3.1-8B-Instruct`.
+
+### Sign in with Google (Gemini)
+
+Honest heads-up: Google's own docs call this OAuth setup "appropriate for a testing environment". It works great for personal use, with two quirks: you'll see a "Google hasn't verified this app" screen (it's *your* app, click through), and while the OAuth app is in **Testing** mode Google expires refresh tokens after about 7 days, so you re-sign-in weekly. If that bugs you, an [AI Studio API key](https://aistudio.google.com/apikey) works forever.
+
+1. https://console.cloud.google.com → create/pick a project → note the **Project ID**
+2. **APIs & Services → Library** → enable **Generative Language API**
+3. **OAuth consent screen** → External → add yourself as a **test user**
+4. **Credentials → Create credentials → OAuth client ID → Desktop app** (for localhost).
+   For a server on a domain, use **Web application** and add `https://your.domain/oauth/google/callback`.
+5. Paste the Client ID + Client secret in the dashboard (Accounts → Google Gemini tile), fill the Project ID, **Sign in with Google**.
+
+CLI: `switchyard connect google --label personal-gemini --project-id my-proj` (uses `127.0.0.1` loopback, which Desktop clients always accept).
+
+### API keys
+
+```sh
+switchyard add-key openai --label business --tags business --priority 1 --budget 50
+switchyard add-key anthropic --label personal-claude --tags personal
+switchyard add-key custom --label lmstudio --base-url http://localhost:1234/v1
+switchyard add-key ollama --label local --base-url http://localhost:11434/v1   # docker: http://host.docker.internal:11434/v1
+```
+
+Leave out `--key` and you'll be prompted with hidden input (keeps keys out of shell history). Adding an account immediately lists its models as a connection test. **Listing models is free**, so testing never spends money.
+
+---
+
+## Using it from your apps
+
+Base URL: `http://localhost:4000/v1` · API key: a router key (`sy-…`).
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:4000/v1", api_key="sy-...")
+r = client.chat.completions.with_raw_response.create(
+    model="auto",
+    messages=[{"role": "user", "content": "yo"}],
+)
+print(r.parse().choices[0].message.content)
+print("paid by:", r.headers["x-switchyard-account"])
+```
+
+```js
+import OpenAI from "openai";
+const client = new OpenAI({ baseURL: "http://localhost:4000/v1", apiKey: "sy-..." });
+const r = await client.chat.completions.create({ model: "auto:smart", messages: [{ role: "user", content: "yo" }] });
+```
+
+```sh
+curl http://localhost:4000/v1/chat/completions -H "Authorization: Bearer sy-..." \
+  -H "Content-Type: application/json" -d '{"model":"claude","messages":[{"role":"user","content":"yo"}]}' -i
+```
+
+Most tools (Cursor, Continue, Open WebUI, aider, LibreChat, SillyTavern, Raycast, …) have an "OpenAI-compatible" or "custom base URL" setting. Or set env vars:
+
+```sh
+OPENAI_BASE_URL=http://localhost:4000/v1
+OPENAI_API_KEY=sy-...
+```
+
+Supported endpoints: `POST /v1/chat/completions` (streaming, tools, images, JSON mode), `POST /v1/completions`, `POST /v1/embeddings`, `GET /v1/models`.
+
+Every response tells you what happened:
+
+| Header | Example |
+|---|---|
+| `x-switchyard-account` | `personal` |
+| `x-switchyard-provider` | `openai` |
+| `x-switchyard-model` | `gpt-5-mini` |
+| `x-switchyard-route` | `auto → fast (short simple message)` |
+| `x-switchyard-attempts` | `2` (the first account failed over) |
+
+---
+
+## Model names and routing
+
+| You send | What happens |
+|---|---|
+| `auto` | Auto router classifies the request and picks a tier |
+| `auto:fast` `auto:cheap` `auto:balanced` `auto:smart` `auto:code` `auto:vision` `auto:long` | Force a tier |
+| `openai/gpt-5` | That model, on **any** of your OpenAI accounts, failing over between them |
+| `gpt-5` | That model **anywhere** you have it (OpenAI direct, or `openai/gpt-5` via OpenRouter) |
+| `@personal/openai/gpt-5` | Pinned to the account labelled `personal` |
+| `#business/auto` | Only accounts tagged `business` (combine with anything) |
+| `claude` `claude-opus` `claude-haiku` `gpt` `gpt-mini` `gemini` `gemini-flash` `grok` `deepseek` `local` | Built-in aliases (add your own in Settings) |
+| `openrouter/openrouter/auto` | OpenRouter's own auto router, if you want theirs |
+
+### The auto router
+
+It looks at the request (no extra AI call, so no extra cost or latency):
+
+| Tier | Triggered by |
+|---|---|
+| `vision` | any image in the messages |
+| `long` | very long prompts (~60k+ tokens) |
+| `code` | code blocks, stack traces, `def`/`function`/`class`, "refactor", "bug", file extensions… |
+| `smart` | proofs, "step by step", analysis, planning, trade-offs, `reasoning_effort: high`… |
+| `fast` | short simple messages |
+| `balanced` | everything else, and anything using tools |
+
+Each tier is an ordered list of globs like `anthropic/claude-*sonnet*` matched against the **live** model lists of your accounts (newest version wins within a pattern, previews and TTS/audio/image/embedding models are skipped). New models show up without editing anything. Override tiers in **Settings**. Use the **Route explainer** (or `switchyard route auto "your prompt"`) to see exactly what it would do, for free.
+
+### Picking between accounts (strategies)
+
+When several accounts can serve the same model:
+
+| Strategy | Behaviour |
+|---|---|
+| `priority` (default) | lowest priority number first; others are hot backups |
+| `round_robin` | take turns |
+| `least_spend` | the account that spent least this month goes first |
+| `fastest` | lowest recent latency (EWMA) first |
+| `weighted` | random, weighted by each account's `weight` |
+
+```sh
+switchyard strategy least_spend
+```
+
+### Failover rules
+
+| Upstream says | Switchyard does |
+|---|---|
+| 429 rate limit | cool that account down (Retry-After or 45s), try the next |
+| 402 out of credit | cool down 15 min, try the next |
+| 401/403 | refresh the OAuth token and retry once, else cool down 10 min and move on |
+| 5xx / timeout / network | cool down 15s, try the next |
+| model not found / not available | skip (no cooldown), try the next |
+| context too long | try the next option (maybe a bigger-context model) |
+| any other 400 | **stop** and return the error (your request is wrong, no point burning other accounts) |
+
+Cooling-down accounts aren't skipped forever, they just go to the back of the line. Add explicit cross-model fallbacks in Settings:
+
+```json
+{ "openai/gpt-5": ["anthropic/claude-*sonnet*", "google/gemini-*pro*"] }
+```
+
+---
+
+## Business vs personal accounts
+
+Merging a business and a personal account into one endpoint is easy here, so a quick reality check: **a work/business account may have rules against personal use** (company policy, the business plan's terms, expense rules). That's your call per account. Switchyard gives you the tools to keep them apart cleanly:
+
+```sh
+switchyard add-key openai --label business --tags business --budget 50
+switchyard add-key openai --label personal --tags personal
+switchyard keys create gaming-pc --tags personal       # this key can NEVER touch the business account
+switchyard keys create work-laptop --tags business
+```
+
+And per request: `#personal/auto` or `@business/openai/gpt-5`. The dashboard shows spend per account and per key, so you can always see who paid for what.
+
+---
+
+## Dashboard tour
+
+| Page | What's there |
+|---|---|
+| **Overview** | requests, spend, tokens, latency, "saved by fallback", daily spend stacked by account, who's-paying donut, top models, auto-router decisions, spend per key |
+| **Accounts** | a card per account: auth type, masked key, tags, priority, month spend vs budget bar, latency, status (ready / cooling down / error), Test (free), Edit, Models, Disable, Remove. Provider tiles to connect more |
+| **Router keys** | create scoped keys (tags, model globs, monthly budget, requests/minute), revoke |
+| **Playground** | chat through the router with any model name, streaming, shows which account answered and how many attempts it took |
+| **Route explainer** | type a model + prompt, see the exact ordered attempt list and anything skipped (budgets etc.). Sends nothing |
+| **Request log** | live table (5s refresh): asked for, served by, tokens, cost (exact or estimated), latency, time-to-first-token, attempts, status |
+| **Use in your apps** | copy-paste snippets with your URL filled in |
+| **Settings** | strategy, max attempts, aliases, fallbacks, auto tiers, price overrides, password |
+
+---
+
+## CLI reference
+
+```
+switchyard serve [--host H] [--port P]          run the router + dashboard
+switchyard providers                            every provider and how it connects
+switchyard connect <openrouter|huggingface|google> [--label L] [--tags T] [--priority N]
+                   [--budget USD] [--project-id P] [--headless]
+switchyard add-key <provider> [--label] [--tags] [--priority] [--budget] [--base-url] [--key]
+switchyard accounts                             list accounts with spend + status
+switchyard set <id> [--label] [--tags] [--priority] [--budget] [--enable|--disable]
+switchyard remove <id> [-y]
+switchyard keys [list]                          router keys
+switchyard keys create <name> [--tags] [--models] [--budget] [--rpm]
+switchyard keys revoke <id>
+switchyard models [filter]                      everything you can reach, and through which accounts
+switchyard route <model> ["prompt"]             explain routing (free)
+switchyard chat <model> "prompt"                one real streamed request (uses credit)
+switchyard usage [--days N]                     spend per account with bars
+switchyard strategy <priority|round_robin|least_spend|fastest|weighted>
+switchyard refresh-models                       re-list models on every account
+switchyard set-password
+switchyard doctor                               check DB, decryption, sign-in setup
+```
+
+`python -m switchyard …` works too.
+
+---
+
+## API reference
+
+OpenAI-compatible (router key auth, `Authorization: Bearer sy-…` or `x-api-key`):
+
+- `POST /v1/chat/completions`
+- `POST /v1/completions`
+- `POST /v1/embeddings`
+- `GET  /v1/models` (includes `auto*`, aliases you can reach, and every `provider/model` with the accounts that serve it)
+- `GET  /health`
+
+Admin (dashboard session cookie): `/api/login`, `/api/accounts` (CRUD, `/models` test), `/api/oauth/{provider}/start`, `/api/oauth/complete`, `/oauth/{provider}/callback`, `/api/oauth-clients/{provider}`, `/api/keys`, `/api/usage`, `/api/requests`, `/api/settings`, `/api/route`, `/api/playground`, `/api/password`. Interactive docs at `/docs`.
+
+Gemini note: Gemini is reached through its **native** API (so OAuth tokens work), with full translation: system prompts, multi-turn, images (data URLs and http URLs), tools / function calling incl. tool results, `tool_choice`, JSON mode + JSON schema, `reasoning_effort` → thinking budget, streaming and usage.
+
+---
+
+## Configuration
+
+Everything is optional. Copy `.env.example` to `.env`.
+
+| Variable | Default | |
+|---|---|---|
+| `SWITCHYARD_HOST` | `127.0.0.1` | `0.0.0.0` for LAN access (then put it behind a password-protected network or reverse proxy) |
+| `SWITCHYARD_PORT` | `4000` | |
+| `SWITCHYARD_DATA_DIR` | `./data` | DB, `master.key`, `FIRST_RUN.txt` |
+| `SWITCHYARD_PUBLIC_URL` | auto | set when serving on a domain so sign-in callbacks point there |
+| `SWITCHYARD_ADMIN_PASSWORD` | generated | fixed dashboard password |
+| `SWITCHYARD_MASTER_KEY` | generated file | encryption key for stored secrets (any passphrase works) |
+| `SWITCHYARD_TIMEOUT` | `120` | upstream request timeout, seconds |
+| `SWITCHYARD_LOG_PROMPTS` | `0` | store first 300 chars of prompts in the log |
+| `HF_OAUTH_CLIENT_ID` / `_SECRET` | | instead of pasting in the dashboard |
+| `GOOGLE_OAUTH_CLIENT_ID` / `_SECRET` | | instead of pasting in the dashboard |
+
+Costs: OpenRouter reports exact cost per request (marked exact). Everything else is estimated from token counts and a price table (`switchyard/pricing.py`, overridable in Settings). Budgets use the same numbers, so treat them as close, not to-the-cent.
+
+---
+
+## Security notes
+
+- Binds to `127.0.0.1` by default. Docker maps `127.0.0.1:4000` only.
+- Provider keys and OAuth tokens are encrypted with Fernet. The key lives in `data/master.key` (mode 600) or `SWITCHYARD_MASTER_KEY`. **Back up `data/` as a whole**: the DB is useless without the key and vice versa.
+- Router keys are stored as SHA-256 hashes, shown once.
+- Dashboard: PBKDF2-hashed password, HMAC-signed HttpOnly session cookie, SameSite=Lax.
+- Sign-in uses PKCE + single-use `state` that expires after 15 minutes and is bound to the provider.
+- Prompts are not logged unless you turn it on.
+- Your real keys never go to your apps; apps only ever see `sy-…` keys you can revoke.
+
+---
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| Lost the dashboard password | `switchyard set-password` |
+| `CANNOT DECRYPT` in `switchyard doctor` | `master.key` / `SWITCHYARD_MASTER_KEY` changed. Restore the old one or re-add accounts |
+| Account stuck "cooling down" | It hit a limit. Wait, or Accounts → Clear cooldown |
+| Hugging Face: "redirect_uri mismatch" | Register exactly `http://localhost/oauth/huggingface/callback` (no port), and open the dashboard via `localhost`, not `127.0.0.1` |
+| Google: "redirect_uri mismatch" | Use a **Desktop app** client for localhost, or the CLI `switchyard connect google`. For a domain use a Web client with the exact callback URL |
+| Google sign-in stops working after a week | Testing-mode refresh tokens expire after ~7 days. Sign in again, publish the OAuth app, or use an AI Studio key |
+| Ollama from Docker | Base URL `http://host.docker.internal:11434/v1` |
+| A model you know exists isn't listed | Accounts → Test (re-lists models), or request it exactly as `provider/model`, which is tried even if not listed |
+
+---
+
+## Development
+
+```sh
+pip install -e ".[dev]"
+pytest -q
+```
+
+The test suite (25 tests) runs entirely against a fake internet (`tests/fake_upstream.py`): every provider, every sign-in flow, failover, budgets, streaming, Gemini translation, encryption. Nothing real is called and nothing is spent.
+
+Project layout:
+
+```
+switchyard/
+  app.py          FastAPI: /v1, admin API, sign-in callbacks, dashboard
+  engine.py       runs a route plan: fallbacks, token refresh, cooldowns, usage logging
+  router.py       model name → ordered (account, model) attempts; strategies; aliases
+  autoroute.py    request classifier + tier patterns
+  oauth.py        OpenRouter / Hugging Face / Google sign-in (PKCE) and refresh
+  providers.py    provider catalog + why each one does or doesn't do sign-in
+  adapters/       openai_compat.py (passthrough) · gemini.py (native translation)
+  pricing.py      cost estimates
+  db.py           SQLite schema + queries
+  crypto.py       Fernet secret box, password + key hashing
+  cli.py          the switchyard command
+  static/         dashboard (plain HTML/CSS/JS, no build)
+tests/            pytest suite + fake upstream
+```
+
+MIT licensed.
