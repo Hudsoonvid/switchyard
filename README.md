@@ -1,6 +1,6 @@
 # 🚂 Switchyard
 
-**Your own OpenRouter, for your own accounts.**
+**Your own OpenRouter, for your own accounts.** Open source and free AI routing.
 
 Switchyard is a self-hosted AI router. You connect the AI accounts you already pay for (your personal OpenAI key, your business Anthropic key, your OpenRouter account, your Gemini, whatever) and get **one OpenAI-compatible endpoint** in front of all of them, with:
 
