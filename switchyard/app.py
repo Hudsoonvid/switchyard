@@ -18,7 +18,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, autoroute
+from . import __version__, autoroute, passthrough
 from .config import Settings, load_settings
 from .crypto import SecretBox, hash_password, hash_token, mask, new_router_key, verify_password
 from .db import Database
@@ -118,6 +118,9 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
     def router_key_from(request: Request) -> dict:
         auth = request.headers.get("authorization", "")
         token = auth[7:].strip() if auth.lower().startswith("bearer ") else request.headers.get("x-api-key", "")
+        return check_router_key(token)
+
+    def check_router_key(token: str) -> dict:
         if not token:
             raise HTTPException(401, "Missing router key. Send 'Authorization: Bearer sy-...'.")
         row = db.one("SELECT * FROM router_keys WHERE key_hash=? AND revoked=0", (hash_token(token),))
@@ -159,7 +162,7 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
 
     @app.exception_handler(HTTPException)
     async def http_exc(request: Request, exc: HTTPException):
-        if request.url.path.startswith("/v1"):
+        if request.url.path.startswith(("/v1", "/anthropic", "/codex")):
             return oai_error(exc.status_code, str(exc.detail))
         return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
 
@@ -237,6 +240,9 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
             data.append({"id": target, "object": "model", "created": now, "owned_by": target.split("/")[0],
                          "accounts": [a["label"] for a, _ in catalog[target]]})
         return data
+
+    # ------------------------------------- bring your own subscription
+    passthrough.mount(app, db, lambda: state["client"], check_router_key)
 
     # --------------------------------------------------------------- health
     @app.get("/health")

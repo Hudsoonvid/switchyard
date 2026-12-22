@@ -6,6 +6,7 @@ Switchyard is a self-hosted AI router. You connect the AI accounts you already p
 
 - 🔀 **Merged accounts**: two OpenAI accounts? They become one pool for `openai/gpt-5`, with failover between them.
 - 🔑 **Sign in instead of pasting keys** wherever the provider officially allows it (OpenRouter, Hugging Face, Google Gemini).
+- 🎫 **Bring your own subscription**: Claude Code and Codex can run through Switchyard on your Claude or ChatGPT plan.
 - 🧠 **Auto router**: send `model: "auto"` and it picks fast / balanced / smart / code / vision / long-context per request, from the models you actually have.
 - 🛟 **Fallbacks**: rate limited, out of credit, provider down, bad token? It quietly moves on to the next account or model. Only failures *before* the first byte, so streams never get spliced.
 - 💸 **Per-account spend tracking + budgets**: cap the business account at $50/month and it stops being used at $50.
@@ -30,6 +31,7 @@ Switchyard is a self-hosted AI router. You connect the AI accounts you already p
 
 1. [Quick start](#quick-start)
 2. [Connecting accounts (sign in vs keys)](#connecting-accounts)
+   - [Bring your own subscription](#bring-your-own-subscription)
 3. [Using it from your apps](#using-it-from-your-apps)
 4. [Model names and routing](#model-names-and-routing)
 5. [Business vs personal accounts](#business-vs-personal-accounts)
@@ -91,12 +93,52 @@ Every account gets a **label** (`personal`, `business`, …), optional **tags**,
 | **OpenRouter** | ✅ **Sign in** (zero setup) | OpenRouter's official [OAuth PKCE flow](https://openrouter.ai/docs/guides/overview/auth/oauth) is built for exactly this: you sign in on openrouter.ai, approve, and it issues a key straight to Switchyard. |
 | **Hugging Face** | ✅ **Sign in** (one-time app setup) | [Hugging Face OAuth apps](https://huggingface.co/docs/hub/oauth) can request the `inference-api` scope ("make inference requests to Inference Providers on behalf of the user"). Tokens refresh automatically. |
 | **Google Gemini** | ✅ **Sign in** (one-time Google Cloud setup) or API key | Google documents [OAuth for the Gemini API](https://ai.google.dev/gemini-api/docs/oauth). You bring your own OAuth client. |
-| **OpenAI** | 🔑 API key only | OpenAI does have "Sign in with ChatGPT", but its [terms](https://openai.com/policies/sign-in-with-chatgpt-terms/) forbid apps that "provide general-purpose API access for other tools" or that enable "splitting usage, rotating accounts", which is literally what a router is. So Switchyard doesn't use it. Use a [platform API key](https://platform.openai.com/api-keys). |
-| **Anthropic** | 🔑 API key only | Anthropic [does not allow](https://code.claude.com/docs/en/legal-and-compliance) third-party apps to use Claude.ai / Pro / Max sign-in or session tokens; developers must use [Console API keys](https://platform.claude.com/). |
+| **OpenAI** | 🔑 API key (Codex can also [bring its own ChatGPT sign-in](#bring-your-own-subscription)) | OpenAI does have "Sign in with ChatGPT", but its [terms](https://openai.com/policies/sign-in-with-chatgpt-terms/) forbid apps that "provide general-purpose API access for other tools" or that enable "splitting usage, rotating accounts", which is literally what a router is. So Switchyard doesn't use it. Use a [platform API key](https://platform.openai.com/api-keys). |
+| **Anthropic** | 🔑 API key (Claude Code can also [bring its own Claude sign-in](#bring-your-own-subscription)) | Anthropic [does not allow](https://code.claude.com/docs/en/legal-and-compliance) third-party apps to use Claude.ai / Pro / Max sign-in or session tokens; developers must use [Console API keys](https://platform.claude.com/). |
 | Groq, Mistral, xAI, DeepSeek, Together, Fireworks, Cerebras | 🔑 API key | No third-party sign-in flow exists. |
 | Ollama / LM Studio / vLLM / anything OpenAI-compatible | 🏠 base URL (+ optional key) | Runs wherever you point it. |
 
 > Switchyard deliberately never scrapes consumer chat logins (ChatGPT web, Claude.ai) to power an API. Those break the providers' terms and get accounts banned.
+
+### Bring your own subscription
+
+Same idea as OpenRouter's [bring your own subscription](https://openrouter.ai/docs/cookbook/coding-agents/bring-your-own-subscription). The router does **not** sign in to your account. Claude Code or Codex signs in as usual and sends its own token; the router forwards it to the provider, so the request counts against your plan. Switchyard never stores or logs the token.
+
+The router key goes in `x-api-key`, because `Authorization` already carries your sign-in.
+
+**Claude Code** (`~/.claude/settings.json`, then run `/login` with your claude.ai account):
+
+```json
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://localhost:4000/anthropic",
+    "ANTHROPIC_CUSTOM_HEADERS": "x-api-key: sy-YOUR-ROUTER-KEY"
+  }
+}
+```
+
+Remove `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `apiKeyHelper` if you have them, or they replace the subscription.
+
+**Codex** (`~/.codex/config.toml`, after `codex login` with ChatGPT):
+
+```toml
+model_provider = "switchyard"
+
+[model_providers.switchyard]
+name = "Switchyard"
+base_url = "http://localhost:4000/codex"
+wire_api = "responses"
+requires_openai_auth = true
+http_headers = { "x-api-key" = "sy-YOUR-ROUTER-KEY" }
+```
+
+Keep these files in your home folder, never in a repository.
+
+What you get: the request log with token counts, router key limits (requests per minute, allowed models) and revocable keys. Cost shows as $0 because your plan pays.
+
+What you don't get: auto routing, failover or pooling for these requests. When your plan hits its limit, you see the provider's limit message.
+
+**Read before sharing your server:** this is for your own subscription on your own machine. Anthropic [says](https://code.claude.com/docs/en/legal-and-compliance) third parties may not route requests through Pro or Max credentials on behalf of their users, or intermediate their session tokens. Claude Code [documents](https://code.claude.com/docs/en/llm-gateway) sending a subscription login through a gateway, but don't host this for other people, and it's your account at risk if a provider disagrees.
 
 ### Sign in with OpenRouter (easiest)
 
@@ -329,6 +371,8 @@ OpenAI-compatible (router key auth, `Authorization: Bearer sy-…` or `x-api-key
 - `GET  /v1/models` (includes `auto*`, aliases you can reach, and every `provider/model` with the accounts that serve it)
 - `GET  /health`
 
+Subscription passthrough (router key in `x-api-key`, your sign-in in `Authorization`): `/anthropic/v1/*` and `/codex/*`.
+
 Admin (dashboard session cookie): `/api/login`, `/api/accounts` (CRUD, `/models` test), `/api/oauth/{provider}/start`, `/api/oauth/complete`, `/oauth/{provider}/callback`, `/api/oauth-clients/{provider}`, `/api/keys`, `/api/usage`, `/api/requests`, `/api/settings`, `/api/route`, `/api/playground`, `/api/password`. Interactive docs at `/docs`.
 
 Gemini note: Gemini is reached through its **native** API (so OAuth tokens work), with full translation: system prompts, multi-turn, images (data URLs and http URLs), tools / function calling incl. tool results, `tool_choice`, JSON mode + JSON schema, `reasoning_effort` → thinking budget, streaming and usage.
@@ -390,13 +434,14 @@ pip install -e ".[dev]"
 pytest -q
 ```
 
-The test suite (25 tests) runs entirely against a fake internet (`tests/fake_upstream.py`): every provider, every sign-in flow, failover, budgets, streaming, Gemini translation, encryption. Nothing real is called and nothing is spent.
+The test suite (28 tests) runs entirely against a fake internet (`tests/fake_upstream.py`): every provider, every sign-in flow, failover, budgets, streaming, Gemini translation, encryption. Nothing real is called and nothing is spent.
 
 Project layout:
 
 ```
 switchyard/
   app.py          FastAPI: /v1, admin API, sign-in callbacks, dashboard
+  passthrough.py  forwards Claude Code / Codex requests with their own sign-in
   engine.py       runs a route plan: fallbacks, token refresh, cooldowns, usage logging
   router.py       model name → ordered (account, model) attempts; strategies; aliases
   autoroute.py    request classifier + tier patterns
