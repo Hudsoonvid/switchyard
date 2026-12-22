@@ -1,0 +1,66 @@
+# Builds standalone executables. A push to main with a new version in
+# switchyard/__init__.py also publishes a GitHub release with them attached.
+name: release
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: windows-latest, file: switchyard-windows-x64.exe }
+          - { os: ubuntu-22.04, file: switchyard-linux-x64 }
+          - { os: macos-latest, file: switchyard-macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install . "pyinstaller>=6.6"
+      - run: >
+          pyinstaller --onefile --name switchyard --paths .
+          --collect-data switchyard --collect-submodules switchyard --collect-submodules uvicorn
+          packaging/launcher.py
+      - name: Smoke test the executable
+        shell: bash
+        run: |
+          exe=dist/switchyard
+          [ -f "$exe.exe" ] && exe="$exe.exe"
+          mv "$exe" "dist/${{ matrix.file }}"
+          "dist/${{ matrix.file }}" --version
+          SWITCHYARD_PORT=4777 "dist/${{ matrix.file }}" serve &
+          for i in $(seq 60); do curl -sf http://127.0.0.1:4777/health && break; sleep 1; done
+          curl -sf http://127.0.0.1:4777/health
+          curl -sf http://127.0.0.1:4777/ > /dev/null
+          curl -sf http://127.0.0.1:4777/static/app.js > /dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.file }}
+          path: dist/${{ matrix.file }}
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release if this version has none
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="v$(sed -n 's/^__version__ = "\(.*\)"/\1/p' switchyard/__init__.py)"
+          if gh release view "$version" > /dev/null 2>&1; then
+            echo "$version already released, bump the version to publish again"
+            exit 0
+          fi
+          (cd dist && sha256sum switchyard-* > SHA256SUMS.txt)
+          gh release create "$version" dist/* --target "$GITHUB_SHA" --title "Switchyard $version" --generate-notes

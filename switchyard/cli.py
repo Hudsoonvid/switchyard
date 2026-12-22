@@ -372,6 +372,12 @@ def cmd_doctor(a):
     sys.exit(0 if ok else 1)
 
 
+def cmd_test_subscriptions(a):
+    from . import subtest
+
+    sys.exit(subtest.run())
+
+
 def cmd_providers(a):
     how = {"api_key": "API key", "none": "nothing (local)"}
     rows = [[p.id, p.name, ", ".join(how.get(m, "sign in") for m in p.auth_methods), p.sign_in_note[:70]]
@@ -394,6 +400,8 @@ def main(argv=None):
     sp.add_argument("--log-level", default="info")
     sp.set_defaults(fn=cmd_serve)
 
+    sub.add_parser("test-subscriptions", help="try your own Claude Code / Codex sign-in through the router"
+                   ).set_defaults(fn=cmd_test_subscriptions)
     sub.add_parser("accounts", help="list accounts").set_defaults(fn=cmd_accounts)
     sub.add_parser("providers", help="list providers and how each connects").set_defaults(fn=cmd_providers)
 

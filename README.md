@@ -49,6 +49,10 @@ Switchyard is a self-hosted AI router. You connect the AI accounts you already p
 
 Pick one. They all end with the dashboard at **http://localhost:4000**.
 
+**Download (no Python needed)**
+
+Get the file for your system from the [latest release](https://github.com/Hudsoonvid/switchyard/releases/latest). On Windows, double-click `switchyard-windows-x64.exe`: it starts the router and opens the dashboard. Data is saved in `switchyard-data` next to the file. The exe is not code-signed, so Windows SmartScreen may warn you (**More info → Run anyway**). `SHA256SUMS.txt` in the release lets you check the download.
+
 **Terminal (macOS / Linux)**
 ```sh
 ./start.sh
@@ -133,6 +137,14 @@ http_headers = { "x-api-key" = "sy-YOUR-ROUTER-KEY" }
 ```
 
 Keep these files in your home folder, never in a repository.
+
+**Check that it works** with your own sign-ins (sends one short message per CLI, edits no config):
+
+```sh
+switchyard test-subscriptions
+```
+
+With the downloaded exe: `.\switchyard-windows-x64.exe test-subscriptions`.
 
 What you get: the request log with token counts, router key limits (requests per minute, allowed models) and revocable keys. Cost shows as $0 because your plan pays.
 
@@ -338,6 +350,7 @@ And per request: `#personal/auto` or `@business/openai/gpt-5`. The dashboard sho
 ```
 switchyard serve [--host H] [--port P]          run the router + dashboard
 switchyard providers                            every provider and how it connects
+switchyard test-subscriptions                   try your Claude Code / Codex sign-in through the router
 switchyard connect <openrouter|huggingface|google> [--label L] [--tags T] [--priority N]
                    [--budget USD] [--project-id P] [--headless]
 switchyard add-key <provider> [--label] [--tags] [--priority] [--budget] [--base-url] [--key]
@@ -358,6 +371,12 @@ switchyard doctor                               check DB, decryption, sign-in se
 ```
 
 `python -m switchyard …` works too.
+
+---
+
+## Releasing
+
+Bump the version in `switchyard/__init__.py` and `pyproject.toml`, then merge to `main`. The `release` workflow builds Windows, Linux and macOS executables, smoke-tests them and publishes a GitHub release.
 
 ---
 
@@ -434,7 +453,7 @@ pip install -e ".[dev]"
 pytest -q
 ```
 
-The test suite (28 tests) runs entirely against a fake internet (`tests/fake_upstream.py`): every provider, every sign-in flow, failover, budgets, streaming, Gemini translation, encryption. Nothing real is called and nothing is spent.
+The test suite (29 tests) runs entirely against a fake internet (`tests/fake_upstream.py`): every provider, every sign-in flow, failover, budgets, streaming, Gemini translation, encryption. Nothing real is called and nothing is spent.
 
 Project layout:
 
