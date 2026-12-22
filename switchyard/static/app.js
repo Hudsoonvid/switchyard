@@ -434,6 +434,11 @@ async function apps() {
       ${snip("JavaScript / Node", `import OpenAI from "openai";\n\nconst client = new OpenAI({ baseURL: "${base}", apiKey: "sy-YOUR-ROUTER-KEY" });\nconst r = await client.chat.completions.create({\n  model: "auto:smart",\n  messages: [{ role: "user", content: "yo" }],\n});\nconsole.log(r.choices[0].message.content);`)}
       ${snip("Environment variables (most tools read these)", `OPENAI_BASE_URL=${base}\nOPENAI_API_BASE=${base}\nOPENAI_API_KEY=sy-YOUR-ROUTER-KEY`)}
     </div>
+    <div class="head" style="margin-top:24px"><div><h2>Use your own Claude or ChatGPT subscription</h2><p class="muted">Sign in inside Claude Code or Codex as usual. Switchyard forwards that sign-in to the provider and never stores it. Only for your own subscription.</p></div></div>
+    <div class="grid g2">
+      ${snip("Claude Code: ~/.claude/settings.json, then /login", JSON.stringify({ env: { ANTHROPIC_BASE_URL: `${S.me.base_url}/anthropic`, ANTHROPIC_CUSTOM_HEADERS: "x-api-key: sy-YOUR-ROUTER-KEY" } }, null, 2))}
+      ${snip("Codex: ~/.codex/config.toml, after codex login", `model_provider = "switchyard"\n\n[model_providers.switchyard]\nname = "Switchyard"\nbase_url = "${S.me.base_url}/codex"\nwire_api = "responses"\nrequires_openai_auth = true\nhttp_headers = { "x-api-key" = "sy-YOUR-ROUTER-KEY" }`)}
+    </div>
     <div class="card" style="margin-top:16px"><h3>Model names cheat sheet</h3><table>
       <tr><td><code>auto</code></td><td>auto router picks fast / balanced / smart / code / vision / long per request</td></tr>
       <tr><td><code>auto:smart</code> · <code>auto:cheap</code> · <code>auto:fast</code></td><td>force a tier</td></tr>
