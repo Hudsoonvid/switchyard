@@ -27,7 +27,8 @@ def _claude(exe: str, base: str, key: str) -> tuple[list[str], dict[str, str]]:
     env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
     env["ANTHROPIC_BASE_URL"] = f"{base}/anthropic"
     env["ANTHROPIC_CUSTOM_HEADERS"] = f"x-api-key: {key}"
-    return [exe, "-p", PROMPT, "--model", "haiku"], env
+    # no connectors or user plugins: their tool definitions alone can overflow the small model's context
+    return [exe, "-p", PROMPT, "--model", "haiku", "--strict-mcp-config", "--setting-sources", "project,local"], env
 
 
 def _codex(exe: str, base: str, key: str) -> tuple[list[str], dict[str, str]]:
@@ -97,7 +98,8 @@ def _check_clients(app, base: str, workdir: str, timeout: float) -> int:
         statuses = ", ".join(str(r["status"]) for r in rows) or "none reached Switchyard"
         print(f"FAIL  {name}: exit code {code}, upstream status: {statuses}")
         print("      " + "\n      ".join(output.splitlines()[-6:]))
-        print(f"      Signed in? Run: {login}")
+        if not rows or any(r["status"] in (401, 403) for r in rows):
+            print(f"      Signed in? Run: {login}")
         results.append(False)
     if not results:
         print("Nothing to test. Install Claude Code or Codex and sign in first.")
