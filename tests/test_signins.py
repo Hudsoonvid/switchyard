@@ -233,3 +233,21 @@ def test_desktop_install_keeps_other_servers(app_env, tmp_path):
     with pytest.raises(ValueError):
         desktop.install(app.state.signins, [f])
     assert f.read_text() == "{broken"
+
+
+def test_claude_first_run_setup_is_finished_only_when_signed_in(app_env, clis):
+    s = app_env[0].state.signins
+    row = s.ensure("claude", "work")
+    config = s.home(row) / ".claude.json"
+    s.command(row, "http://127.0.0.1:4000", [])
+    assert not config.exists()  # not signed in: Claude Code shows its own setup
+
+    (s.home(row) / "login").write_text("yes")
+    config.write_text(json.dumps({"oauthAccount": {"id": "keep"}, "theme": "light"}))
+    s.command(row, "http://127.0.0.1:4000", [])
+    assert json.loads(config.read_text()) == {
+        "oauthAccount": {"id": "keep"}, "theme": "light", "hasCompletedOnboarding": True}
+
+    config.write_text("not json")
+    s.command(row, "http://127.0.0.1:4000", [])
+    assert config.read_text() == "not json"

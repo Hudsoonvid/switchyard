@@ -388,9 +388,32 @@ class SignIns:
             raise SignInError(f"The router key for this sign-in was revoked. Run: "
                               f"switchyard signin {row['cli']} {row['label']}")
         cli = CLIS[row["cli"]]
+        if cli.id == "claude":
+            self._finish_setup(row)
         env = clean_env(cli, self.home(row))
         extra = through_router(cli, base, self.box.open(row["router_key"])["key"], env)
         return [find(cli), *extra, *args], env
+
+    def _finish_setup(self, row: dict) -> None:
+        """`claude auth login` signs in but leaves Claude Code's first-run setup undone. That setup would ask
+        for the sign-in again, and closes the app if its connection check fails, so skip it once signed in.
+        Claude Code still asks whether to trust each new folder."""
+        path = self.home(row) / ".claude.json"
+        try:
+            config = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        except (OSError, ValueError):
+            return  # leave a file we can't read to Claude Code
+        if not isinstance(config, dict) or (config.get("hasCompletedOnboarding") and config.get("theme")):
+            return
+        if not self.status(row)["signed_in"]:
+            return
+        config["hasCompletedOnboarding"] = True
+        config.setdefault("theme", "dark")
+        tmp = path.with_name(".claude.json.switchyard")
+        tmp.write_text(json.dumps(config, indent=2), encoding="utf-8")
+        if os.name != "nt":
+            tmp.chmod(0o600)
+        os.replace(tmp, path)
 
     def program_env(self) -> dict[str, str]:
         """Lets a Switchyard started from any folder find this one's data and settings."""
