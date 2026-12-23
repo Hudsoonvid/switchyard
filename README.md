@@ -521,7 +521,7 @@ pip install -e ".[dev]"
 pytest -q
 ```
 
-The test suite (44 tests) runs entirely against a fake internet (`tests/fake_upstream.py`): every provider, every sign-in flow, failover, budgets, streaming, Gemini translation, encryption. Nothing real is called and nothing is spent.
+The test suite (45 tests) runs entirely against a fake internet (`tests/fake_upstream.py`): every provider, every sign-in flow, failover, budgets, streaming, Gemini translation, encryption. Nothing real is called and nothing is spent.
 
 Project layout:
 
