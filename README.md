@@ -54,6 +54,8 @@ Pick one. They all end with the dashboard at **http://localhost:4000**.
 
 Get the file for your system from the [latest release](https://github.com/Hudsoonvid/switchyard/releases/latest). On Windows, double-click `switchyard-windows-x64.exe`: it starts the router and opens the dashboard. Data is saved in `switchyard-data` next to the file. The exe is not code-signed, so Windows SmartScreen may warn you (**More info → Run anyway**). `SHA256SUMS.txt` in the release lets you check the download.
 
+The app keeps itself up to date: each time you start it, it looks for a newer release here, checks the download against `SHA256SUMS.txt` and starts the new version. If a release comes out while it is running, the sidebar shows an **Update** button (it restarts Switchyard, so it waits for you). No internet, or a failed download? It just starts the version you have. The `start` scripts do the same for a git clone on `main`, with a fast-forward `git pull`. Set `SWITCHYARD_AUTO_UPDATE=0` to turn all of this off.
+
 **Terminal (macOS / Linux)**
 ```sh
 ./start.sh
@@ -112,7 +114,7 @@ Every account gets a **label** (`personal`, `business`, …), optional **tags**,
 You need [Claude Code](https://code.claude.com/docs/en/setup) and/or Codex installed on the machine that runs Switchyard, because they do the signing in:
 
 ```sh
-npm install -g @anthropic-ai/claude-code @openai/codex
+npm install -g @anthropic-ai/claude-code @openai/codex --allow-scripts=@anthropic-ai/claude-code
 ```
 
 **Dashboard:** Accounts → **Sign in with Claude** or **Sign in with ChatGPT** → name it (`personal`, `work`) → approve in the browser. Do it again for the next account.
@@ -477,6 +479,7 @@ Everything is optional. Copy `.env.example` to `.env`.
 | `SWITCHYARD_ADMIN_PASSWORD` | generated | fixed dashboard password |
 | `SWITCHYARD_MASTER_KEY` | generated file | encryption key for stored secrets (any passphrase works) |
 | `SWITCHYARD_TIMEOUT` | `120` | upstream request timeout, seconds |
+| `SWITCHYARD_AUTO_UPDATE` | `1` | `0` stops update checks and automatic updates |
 | `SWITCHYARD_LOG_PROMPTS` | `0` | store first 300 chars of prompts in the log |
 | `HF_OAUTH_CLIENT_ID` / `_SECRET` | | instead of pasting in the dashboard |
 | `GOOGLE_OAUTH_CLIENT_ID` / `_SECRET` | | instead of pasting in the dashboard |
@@ -508,6 +511,8 @@ Costs: OpenRouter reports exact cost per request (marked exact). Everything else
 | Google: "redirect_uri mismatch" | Use a **Desktop app** client for localhost, or the CLI `switchyard connect google`. For a domain use a Web client with the exact callback URL |
 | Google sign-in stops working after a week | Testing-mode refresh tokens expire after ~7 days. Sign in again, publish the OAuth app, or use an AI Studio key |
 | Both Claude (or ChatGPT) sign-ins show the same account | The browser reused the first login. Sign out of one, sign in again with the link in a private window |
+| Claude Code: "Unsupported 16-Bit Application" | npm didn't finish installing it. Close every Claude Code window, then `npm install -g @anthropic-ai/claude-code@latest --allow-scripts=@anthropic-ai/claude-code` |
+| Claude Code: "Prompt is too long" on the first message, or new models missing from `/model` | Claude Code is out of date. Same command as above |
 | `Switchyard is not running` | Start the router first, then `switchyard run …` |
 | Ollama from Docker | Base URL `http://host.docker.internal:11434/v1` |
 | A model you know exists isn't listed | Accounts → Test (re-lists models), or request it exactly as `provider/model`, which is tried even if not listed |
@@ -521,7 +526,7 @@ pip install -e ".[dev]"
 pytest -q
 ```
 
-The test suite (45 tests) runs entirely against a fake internet (`tests/fake_upstream.py`): every provider, every sign-in flow, failover, budgets, streaming, Gemini translation, encryption. Nothing real is called and nothing is spent.
+The test suite (54 tests) runs entirely against a fake internet (`tests/fake_upstream.py`): every provider, every sign-in flow, failover, budgets, streaming, Gemini translation, encryption. Nothing real is called and nothing is spent.
 
 Project layout:
 
@@ -531,6 +536,7 @@ switchyard/
   passthrough.py  forwards Claude Code / Codex requests with their own sign-in
   signins.py      Claude / ChatGPT sign-in profiles: login, status, usage, launching
   handoff.py      turns the last session in a folder into text for another account
+  updates.py      checks GitHub for a newer release and swaps the app's file
   desktop.py      MCP server and installer for Claude Desktop
   engine.py       runs a route plan: fallbacks, token refresh, cooldowns, usage logging
   router.py       model name → ordered (account, model) attempts; strategies; aliases

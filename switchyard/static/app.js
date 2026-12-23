@@ -67,6 +67,31 @@ async function boot() {
   route();
   health();
   setInterval(health, 15000);
+  checkUpdate();
+  setInterval(checkUpdate, 1800000);
+}
+
+async function checkUpdate() {
+  const u = await api("/api/update").catch(() => ({}));
+  if (S.updating) return;
+  $("#update").innerHTML = !u.version ? "" : u.can_install
+    ? `<button class="btn small primary" id="do-update" style="width:100%;margin-bottom:10px">Update to v${esc(u.version)}</button>`
+    : `<a class="small" href="${esc(u.url)}" target="_blank" rel="noopener" style="display:block;margin-bottom:10px">v${esc(u.version)} is out</a>`;
+  const b = $("#do-update");
+  if (b) b.onclick = () => installUpdate(u.version, b);
+}
+async function installUpdate(version, b) {
+  if (!confirm(`Update to v${version} and restart Switchyard? Anything using it right now gets cut off.`)) return;
+  S.updating = true; b.disabled = true; b.textContent = "Updating…";
+  try {
+    await api("/api/update", { body: {} });
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      const h = await fetch("/health").then((r) => r.json()).catch(() => null);
+      if (h && h.version === version) return location.reload();
+    }
+    throw new Error("Switchyard did not come back. Start it again.");
+  } catch (e) { S.updating = false; b.disabled = false; b.textContent = "Try the update again"; toast(e.message, "bad"); }
 }
 
 async function health() {

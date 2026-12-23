@@ -54,7 +54,7 @@ CLIS = {
                   ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL",
                    "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
                    "CLAUDE_CODE_USE_FOUNDRY"),
-                  "npm install -g @anthropic-ai/claude-code", "#d97757"),
+                  "npm install -g @anthropic-ai/claude-code@latest --allow-scripts=@anthropic-ai/claude-code", "#d97757"),
     "chatgpt": Cli("chatgpt", "codex", "ChatGPT", "Codex", "openai", "CODEX_HOME",
                    ("login",), ("login", "status"), ("logout",),
                    ("OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"),
@@ -124,6 +124,9 @@ def through_router(cli: Cli, base: str, key: str, env: dict[str, str]) -> list[s
     if cli.id == "claude":
         env["ANTHROPIC_BASE_URL"] = f"{base}/anthropic"
         env["ANTHROPIC_CUSTOM_HEADERS"] = f"x-api-key: {key}"
+        # Before 2.1.304 Claude Code loads every connector's tools up front when it has a custom base URL,
+        # which can fill the whole context before the first message.
+        env.setdefault("ENABLE_TOOL_SEARCH", "true")
         return []
     env[KEY_VAR] = key
     # no quotes in these values: on Windows codex is a .cmd file and cmd.exe mangles them
@@ -140,7 +143,25 @@ def find(cli: Cli) -> str:
     if not exe:
         raise SignInError(f"{cli.client} is not installed on the machine running Switchyard. "
                           f"Install it with: {cli.install}")
+    if broken(cli, exe):
+        raise SignInError(f"Your {cli.client} install is not finished. Close every {cli.client} window, "
+                          f"then run: {cli.install}")
     return exe
+
+
+def broken(cli: Cli, exe: str) -> bool:
+    """npm installs Claude Code as a small text placeholder, then a script swaps in the real program. If that
+    script was skipped or cut off, Windows calls the placeholder an "Unsupported 16-Bit Application"."""
+    if cli.id != "claude":
+        return False
+    for path in (Path(exe).parent / "node_modules/@anthropic-ai/claude-code/bin/claude.exe", Path(exe)):
+        try:
+            with path.open("rb") as f:
+                if b"claude native binary not installed" in f.read(4096):
+                    return True
+        except OSError:
+            pass
+    return False
 
 
 def _stop(proc: subprocess.Popen) -> None:
@@ -321,6 +342,9 @@ class SignIns:
         exe = shutil.which(cli.binary)
         if not exe:
             return {"signed_in": False, "identity": "", "problem": f"{cli.client} is not installed"}
+        if broken(cli, exe):
+            return {"signed_in": False, "identity": "",
+                    "problem": f"{cli.client} needs a reinstall. Close it, then run: {cli.install}"}
         if not home.is_dir():
             return {"signed_in": False, "identity": "", "problem": None}
         code, out = self._ask(exe, cli.status, cli, home)

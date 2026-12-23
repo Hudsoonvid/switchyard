@@ -27,11 +27,25 @@ jobs:
           [ -f "$exe.exe" ] && exe="$exe.exe"
           mv "$exe" "dist/${{ inputs.file }}"
           "dist/${{ inputs.file }}" --version
-          SWITCHYARD_PORT=4777 "dist/${{ inputs.file }}" serve &
+          SWITCHYARD_AUTO_UPDATE=0 SWITCHYARD_PORT=4777 "dist/${{ inputs.file }}" serve &
           for i in $(seq 60); do curl -sf http://127.0.0.1:4777/health && break; sleep 1; done
           curl -sf http://127.0.0.1:4777/health
           curl -sf http://127.0.0.1:4777/ > /dev/null
           curl -sf http://127.0.0.1:4777/static/app.js > /dev/null
+      # Pull requests only, so releases stay quick: an app that thinks it is 0.0.1 must turn itself into the
+      # latest real release. Windows is the system where replacing a running program is special.
+      - name: Update an old version to the latest release
+        if: github.event_name == 'pull_request' && runner.os == 'Windows'
+        shell: bash
+        run: |
+          sed -i 's/^__version__ = .*/__version__ = "0.0.1"/' switchyard/__init__.py
+          pyinstaller --onefile --name old --distpath old --paths . --collect-data switchyard --collect-submodules switchyard --collect-submodules uvicorn packaging/launcher.py > /dev/null 2>&1
+          old/old.exe --version | grep -x 0.0.1
+          SWITCHYARD_PORT=4778 old/old.exe serve &
+          for i in $(seq 90); do curl -sf http://127.0.0.1:4778/health && break; sleep 1; done
+          curl -sf http://127.0.0.1:4778/health | grep -v '"0.0.1"'
+          ls old
+          old/old.exe --version | grep -vx 0.0.1
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.file }}

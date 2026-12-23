@@ -17,10 +17,14 @@ def main() -> None:
     from switchyard.cli import main as cli
 
     double_clicked = len(sys.argv) == 1
-    if double_clicked:
+    if double_clicked or sys.argv[1] == "serve":
+        from switchyard import updates
         from switchyard.config import load_settings
 
-        threading.Timer(2.5, webbrowser.open, [load_settings().base_url]).start()
+        settings = load_settings()  # also reads .env, where updates can be turned off
+        updates.at_start()
+    if double_clicked:
+        threading.Timer(2.5, webbrowser.open, [settings.base_url]).start()
     try:
         cli(["serve"] if double_clicked else sys.argv[1:])
     except Exception:
