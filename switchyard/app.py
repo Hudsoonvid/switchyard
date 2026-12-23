@@ -493,7 +493,8 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
         require_admin(request)
         rows = await asyncio.gather(*(_signin_view(r) for r in signins.list()))
         return {"clis": [{"id": c.id, "name": c.name, "client": c.client, "color": c.color, "install": c.install,
-                          "installed": bool(shutil.which(c.binary))} for c in CLIS.values()], "signins": rows}
+                          "installed": bool(shutil.which(c.binary))} for c in CLIS.values()], "signins": rows,
+                "switcher": str(signins.switcher())}
 
     @app.get("/api/plan-warnings")
     async def plan_warnings(request: Request):

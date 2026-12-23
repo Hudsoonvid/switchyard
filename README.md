@@ -139,6 +139,17 @@ switchyard run chatgpt personal exec "explain this repo"
 
 The dashboard also shows a start command for each account that works from any folder.
 
+**Swap accounts mid-project.** Both accounts stay signed in, so there's nothing to log in to again. Close your session, then in the same folder:
+
+```sh
+switchyard switch                    # shows your accounts and their usage, you pick
+switchyard switch claude personal    # or name it
+```
+
+The new session opens in that folder with the conversation so far: your messages, the replies and a one-line note per tool call, cut to about 15,000 tokens (your first message and the newest part are kept). It reads that, sums up where you are and waits for you. This also works between Claude and ChatGPT. It is a text handoff, not the original session, so tool output and undo history stay behind. The other account gets to see that conversation, so think twice between work and personal.
+
+It finds sessions started with `switchyard run` (or the start commands in the dashboard), not ones from plain `claude` or `codex`.
+
 How it works: each account gets its own config folder in `data/profiles/`, the method Claude Code [documents](https://code.claude.com/docs/en/authentication) for several accounts. The official CLI signs in and keeps the token; Switchyard doesn't read or store it. Each profile starts fresh, so settings from your normal `~/.claude` or `~/.codex` don't carry over. Signing out deletes the profile, including its session history.
 
 **The 95% warning.** Claude and ChatGPT report plan usage with every answer. At 95% of a limit, the dashboard and `switchyard run` tell you. Switchyard does **not** switch accounts for you: automatically rotating plans to get around limits breaks OpenAI's terms, and Anthropic's limits assume ordinary individual use. Automatic failover is for your API-key accounts.
@@ -402,6 +413,7 @@ switchyard providers                            every provider and how it connec
 switchyard signin <claude|chatgpt> <label>      sign in to one more Claude or ChatGPT account
 switchyard signins                              list them with status, plan usage and start command
 switchyard run <claude|chatgpt> <label> [...]   start Claude Code / Codex on that account
+switchyard switch [<claude|chatgpt> <label>]     carry this folder's conversation over to another account
 switchyard signout <claude|chatgpt> <label>     sign out and delete that profile
 switchyard desktop <install|uninstall>          add or remove the Claude Desktop tools
 switchyard test-subscriptions                   try every Claude / ChatGPT sign-in through the router
@@ -509,7 +521,7 @@ pip install -e ".[dev]"
 pytest -q
 ```
 
-The test suite (39 tests) runs entirely against a fake internet (`tests/fake_upstream.py`): every provider, every sign-in flow, failover, budgets, streaming, Gemini translation, encryption. Nothing real is called and nothing is spent.
+The test suite (44 tests) runs entirely against a fake internet (`tests/fake_upstream.py`): every provider, every sign-in flow, failover, budgets, streaming, Gemini translation, encryption. Nothing real is called and nothing is spent.
 
 Project layout:
 
@@ -518,6 +530,7 @@ switchyard/
   app.py          FastAPI: /v1, admin API, sign-in callbacks, dashboard
   passthrough.py  forwards Claude Code / Codex requests with their own sign-in
   signins.py      Claude / ChatGPT sign-in profiles: login, status, usage, launching
+  handoff.py      turns the last session in a folder into text for another account
   desktop.py      MCP server and installer for Claude Desktop
   engine.py       runs a route plan: fallbacks, token refresh, cooldowns, usage logging
   router.py       model name → ordered (account, model) attempts; strategies; aliases

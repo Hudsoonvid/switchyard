@@ -199,6 +199,7 @@ async function accounts(params) {
       ${S.accounts.map((a) => acctCard(a, now)).join("") || `<div class="card empty" style="grid-column:1/-1"><div class="big">🔌</div><p>No accounts yet. Hit <b>Connect an account</b>.</p></div>`}
     </div>
     <div class="head" style="margin-top:30px"><div><h2>Claude and ChatGPT plans</h2><p class="muted">Sign in to as many of your own accounts as you like. You choose which one to use each time you start; Switchyard never swaps accounts when one hits its limit.</p></div></div>
+    ${si.signins.length > 1 ? `<div class="card" style="margin-bottom:16px"><b>Swap accounts without losing your place</b><p class="muted small">Close your session, run this in the same folder, and pick an account. It gets the conversation so far. No new sign-in needed.</p><pre style="white-space:pre-wrap;word-break:break-all;padding-right:76px">${esc(shellPath(si.switcher))}${copyBtn(shellPath(si.switcher))}</pre></div>` : ""}
     <div class="grid g3">${si.signins.map(signinCard).join("")}</div>
     <div class="row" style="margin-top:12px">${si.clis.map((c) => `<button class="signin" style="background:${c.color}" data-signin="${c.id}">Sign in with ${esc(c.name)} →</button>`).join("")}</div>
     <h2 style="margin-top:30px">Connect something</h2>
@@ -239,9 +240,11 @@ function acctCard(a, now) {
     </div></div>`;
 }
 
+// PowerShell needs & in front of a quoted path
+const shellPath = (p) => /[\s()&']/.test(p) ? (p.endsWith(".cmd") ? `& "${p}"` : `"${p}"`) : p;
 function signinCard(s) {
   const status = s.signed_in ? `<span class="chip on">signed in</span>` : `<span class="chip err">signed out</span>`;
-  const cmd = /[\s()&']/.test(s.launcher) ? `"${s.launcher}"` : s.launcher;
+  const cmd = shellPath(s.launcher);
   return `<div class="card acct">
     <div class="stripe" style="background:${s.color}"></div>
     <div class="top"><div><div class="name">${esc(s.label)}</div><div class="muted small">${esc(s.name)}${s.identity ? " · " + esc(s.identity) : ""}</div></div>${status}</div>

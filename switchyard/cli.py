@@ -19,6 +19,7 @@ import asyncio
 import getpass
 import http.server
 import json
+import os
 import signal
 import socket
 import subprocess
@@ -67,7 +68,6 @@ def cmd_serve(a):
     s = load_settings()
     host = a.host or s.host
     port = a.port or s.port
-    import os
     os.environ["SWITCHYARD_HOST"], os.environ["SWITCHYARD_PORT"] = host, str(port)
     uvicorn.run("switchyard.app:create_app", factory=True, host=host, port=port, log_level=a.log_level,
                 proxy_headers=True)
@@ -437,13 +437,59 @@ def cmd_run(a):
     if not row:
         print(f"No {a.account} sign-in called '{a.label}'. Run: switchyard signin {a.account} {a.label}")
         sys.exit(1)
+    _launch(s, db, signins, row, a.args[1:] if a.args[:1] == ["--"] else a.args)
+
+
+def cmd_switch(a):
+    """Carry the conversation in this folder over to another account that is already signed in."""
+    s, db, box, _, _ = ctx()
+    signins = SignIns(db, box, s)
+    rows, folder = signins.list(), os.getcwd()
+    current = signins.latest_session(folder)
+    if a.account:
+        row = signins.get(a.account, a.label or "")
+        if not row:
+            print(f"No such sign-in. You have: {', '.join(r['cli'] + ' ' + r['label'] for r in rows) or 'none'}")
+            sys.exit(1)
+    else:
+        if not rows:
+            print("No sign-ins yet. Try: switchyard signin claude personal")
+            sys.exit(1)
+        for n, r in enumerate(rows, 1):
+            used = ", ".join(f"{w['name']} {w['percent']:.0f}% used" for w in signins.usage(r))
+            here = "  (last used in this folder)" if current and current.account["id"] == r["id"] else ""
+            print(f"  {C['b']}{n}{C['x']}  {CLIS[r['cli']].name:<8} {r['label']:<14} {C['dim']}{used}{here}{C['x']}")
+        try:
+            choice = input("Continue on which account? ").strip()
+        except (EOFError, KeyboardInterrupt):
+            choice = ""
+        if not choice.isdecimal() or not 1 <= int(choice) <= len(rows):
+            print("Nothing changed.")
+            sys.exit(1)
+        row = rows[int(choice) - 1]
+    if current and current.account["id"] == row["id"]:
+        go_on = "--continue" if row["cli"] == "claude" else "resume --last"
+        print(f"The latest session in this folder is already on {row['cli']} {row['label']}. "
+              f"Reopen it with: switchyard run {row['cli']} {row['label']} {go_on}")
+        sys.exit(1)
+    args = []
+    if current:
+        args = signins.hand_over(current, row, folder)
+        old = current.account
+        print(f"{C['g']}Handing the conversation from {old['cli']} {old['label']} to {row['cli']} {row['label']}."
+              f"{C['x']}")
+    else:
+        print("No earlier session found in this folder, so this starts a new one.")
+    _launch(s, db, signins, row, args)
+
+
+def _launch(s, db, signins, row, args):
     base = db.get_setting("local_url") or s.local_url
     try:
         httpx.get(f"{base}/health", timeout=5, trust_env=False).raise_for_status()
     except httpx.HTTPError:
         print(f"{C['r']}Switchyard is not running at {base}.{C['x']} Start it first (switchyard serve), then try again.")
         sys.exit(1)
-    args = a.args[1:] if a.args[:1] == ["--"] else a.args
     try:
         cmd, env = signins.command(row, base, args)
     except SignInError as e:
@@ -519,6 +565,10 @@ def main(argv=None):
     sp = sub.add_parser("desktop", help="add Switchyard's tools to the Claude Desktop app")
     sp.add_argument("action", choices=["install", "uninstall", "serve"], help="serve is what Claude Desktop runs")
     sp.set_defaults(fn=cmd_desktop)
+    sp = sub.add_parser("switch", help="carry the conversation in this folder over to another account")
+    sp.add_argument("account", nargs="?", choices=sorted(CLIS))
+    sp.add_argument("label", nargs="?")
+    sp.set_defaults(fn=cmd_switch)
     sub.add_parser("signins", help="list Claude / ChatGPT sign-ins").set_defaults(fn=cmd_signins)
     sub.add_parser("accounts", help="list accounts").set_defaults(fn=cmd_accounts)
     sub.add_parser("providers", help="list providers and how each connects").set_defaults(fn=cmd_providers)

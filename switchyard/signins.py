@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
 
+from . import handoff
 from .config import Settings
 from .crypto import SecretBox, hash_token, mask, new_router_key
 from .db import Database
@@ -268,6 +269,7 @@ class SignIns:
         shutil.rmtree(home, ignore_errors=True)
         if home.exists():
             raise SignInError(f"Could not delete {home}. Close any {cli.client} session using it and try again.")
+        shutil.rmtree(self.handoff_dir(row), ignore_errors=True)
         self.launcher(row).unlink(missing_ok=True)
         self.db.execute("UPDATE router_keys SET revoked=1 WHERE id=?", (row["router_key_id"],))
         self.db.execute("DELETE FROM signins WHERE id=?", (row["id"],))
@@ -401,22 +403,48 @@ class SignIns:
     def launcher(self, row: dict) -> Path:
         return self.root / "bin" / f"{row['cli']}-{row['label']}{'.cmd' if os.name == 'nt' else ''}"
 
+    def switcher(self) -> Path:
+        return self.root / "bin" / f"switch-account{'.cmd' if os.name == 'nt' else ''}"
+
     def write_launcher(self, row: dict) -> None:
         """A small script that starts this account from any folder. Holds no key and no token."""
+        self._write_script(self.launcher(row), ["run", row["cli"], row["label"]])
+        self._write_script(self.switcher(), ["switch"])
+
+    def _write_script(self, path: Path, args: list[str]) -> None:
         exe, env = program(), self.program_env()
-        path = self.launcher(row)
         path.parent.mkdir(parents=True, exist_ok=True)
         if os.name == "nt":
             esc = lambda s: s.replace("%", "%%")  # noqa: E731
             lines = ["@echo off", "chcp 65001 >nul", "setlocal"]
             lines += [f'set "{k}={esc(v)}"' for k, v in env.items()]
-            lines.append(" ".join(f'"{esc(x)}"' for x in exe) + f" run {row['cli']} {row['label']} %*")
+            lines.append(" ".join(f'"{esc(x)}"' for x in exe) + f" {' '.join(args)} %*")
             path.write_bytes(("\r\n".join(lines) + "\r\n").encode())
         else:
             lines = ["#!/bin/sh"] + [f"export {k}={shlex.quote(v)}" for k, v in env.items()]
-            lines.append(f'exec {shlex.join(exe)} run {row["cli"]} {row["label"]} "$@"')
+            lines.append(f'exec {shlex.join([*exe, *args])} "$@"')
             path.write_text("\n".join(lines) + "\n", encoding="utf-8")
             path.chmod(0o755)
+
+    # -------------------------------------------------- carrying on elsewhere
+    def latest_session(self, folder: str, skip: dict | None = None) -> handoff.Session | None:
+        rows = [r for r in self.list() if not skip or r["id"] != skip["id"]]
+        return handoff.latest([(r, self.home(r)) for r in rows], folder)
+
+    def handoff_dir(self, row: dict) -> Path:
+        return self.root / "handoffs" / f"{row['cli']}-{row['label']}"
+
+    def hand_over(self, session: handoff.Session, target: dict, folder: str) -> list[str]:
+        """Write the conversation down for the target account. Returns the arguments that make it read it."""
+        where = self.handoff_dir(target)
+        where.mkdir(parents=True, exist_ok=True)
+        if os.name != "nt":
+            where.chmod(0o700)
+        path = where / "handoff.md"
+        path.write_text(handoff.render(session, folder), encoding="utf-8")
+        if target["cli"] == "claude":  # it asks before reading outside the project, so allow this one file
+            return [handoff.prompt(path), "--allowedTools", handoff.read_rule(path)]
+        return [handoff.prompt(path)]
 
     def refresh_launchers(self) -> None:
         for row in self.list():
