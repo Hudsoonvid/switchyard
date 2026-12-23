@@ -114,7 +114,7 @@ Every account gets a **label** (`personal`, `business`, …), optional **tags**,
 You need [Claude Code](https://code.claude.com/docs/en/setup) and/or Codex installed on the machine that runs Switchyard, because they do the signing in:
 
 ```sh
-npm install -g @anthropic-ai/claude-code @openai/codex
+npm install -g @anthropic-ai/claude-code @openai/codex --allow-scripts=@anthropic-ai/claude-code
 ```
 
 **Dashboard:** Accounts → **Sign in with Claude** or **Sign in with ChatGPT** → name it (`personal`, `work`) → approve in the browser. Do it again for the next account.
@@ -511,6 +511,8 @@ Costs: OpenRouter reports exact cost per request (marked exact). Everything else
 | Google: "redirect_uri mismatch" | Use a **Desktop app** client for localhost, or the CLI `switchyard connect google`. For a domain use a Web client with the exact callback URL |
 | Google sign-in stops working after a week | Testing-mode refresh tokens expire after ~7 days. Sign in again, publish the OAuth app, or use an AI Studio key |
 | Both Claude (or ChatGPT) sign-ins show the same account | The browser reused the first login. Sign out of one, sign in again with the link in a private window |
+| Claude Code: "Unsupported 16-Bit Application" | npm didn't finish installing it. Close every Claude Code window, then `npm install -g @anthropic-ai/claude-code@latest --allow-scripts=@anthropic-ai/claude-code` |
+| Claude Code: "Prompt is too long" on the first message, or new models missing from `/model` | Claude Code is out of date. Same command as above |
 | `Switchyard is not running` | Start the router first, then `switchyard run …` |
 | Ollama from Docker | Base URL `http://host.docker.internal:11434/v1` |
 | A model you know exists isn't listed | Accounts → Test (re-lists models), or request it exactly as `provider/model`, which is tried even if not listed |
@@ -524,7 +526,7 @@ pip install -e ".[dev]"
 pytest -q
 ```
 
-The test suite (53 tests) runs entirely against a fake internet (`tests/fake_upstream.py`): every provider, every sign-in flow, failover, budgets, streaming, Gemini translation, encryption. Nothing real is called and nothing is spent.
+The test suite (54 tests) runs entirely against a fake internet (`tests/fake_upstream.py`): every provider, every sign-in flow, failover, budgets, streaming, Gemini translation, encryption. Nothing real is called and nothing is spent.
 
 Project layout:
 

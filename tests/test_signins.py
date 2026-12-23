@@ -251,3 +251,17 @@ def test_claude_first_run_setup_is_finished_only_when_signed_in(app_env, clis):
     config.write_text("not json")
     s.command(row, "http://127.0.0.1:4000", [])
     assert config.read_text() == "not json"
+
+
+def test_unfinished_claude_install_is_explained(app_env, clis, tmp_path):
+    s = app_env[0].state.signins
+    row = s.ensure("claude", "work")
+    stub = tmp_path / "path/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+    stub.parent.mkdir(parents=True)
+    stub.write_text('echo "Error: claude native binary not installed." >&2\n')
+    with pytest.raises(mod.SignInError, match="not finished.*--allow-scripts"):
+        s.command(row, "http://127.0.0.1:4000", [])
+    assert "reinstall" in s.status(row)["problem"]
+    stub.write_bytes(b"MZ the real program")
+    _, env = s.command(row, "http://127.0.0.1:4000", [])
+    assert env["ENABLE_TOOL_SEARCH"] == "true"
