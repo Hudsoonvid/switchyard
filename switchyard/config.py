@@ -45,6 +45,12 @@ class Settings:
         return f"http://{host}:{self.port}"
 
     @property
+    def local_url(self) -> str:
+        """How programs on this machine reach the router, whatever the public URL is."""
+        host = "127.0.0.1" if self.host in ("0.0.0.0", "::", "localhost") else self.host
+        return f"http://{f'[{host}]' if ':' in host else host}:{self.port}"
+
+    @property
     def db_path(self) -> Path:
         return self.data_dir / "switchyard.db"
 

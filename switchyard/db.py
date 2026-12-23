@@ -8,6 +8,7 @@ requests      one row per routed request (tokens, cost, latency, which account)
 oauth_states  short-lived PKCE state for sign-in flows
 settings      key/value settings (routing strategy, aliases, admin password hash)
 models        discovered model catalog per account
+signins       Claude / ChatGPT sign-in profiles (no tokens: the official CLIs keep those)
 """
 
 from __future__ import annotations
@@ -101,6 +102,17 @@ CREATE TABLE IF NOT EXISTS models (
     context     INTEGER,
     fetched_at  REAL NOT NULL,
     PRIMARY KEY (account_id, model)
+);
+
+CREATE TABLE IF NOT EXISTS signins (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    cli            TEXT NOT NULL,
+    label          TEXT NOT NULL,
+    router_key_id  INTEGER NOT NULL,
+    router_key     TEXT NOT NULL,
+    usage          TEXT NOT NULL DEFAULT '{}',
+    created_at     REAL NOT NULL,
+    UNIQUE (cli, label)
 );
 """
 

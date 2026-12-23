@@ -8,6 +8,7 @@ import hmac
 import json
 import logging
 import secrets
+import shutil
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -26,6 +27,7 @@ from .engine import AllFailed, Engine
 from .oauth import SIGN_IN_PROVIDERS, OAuthError, OAuthManager
 from .providers import AUTH_LABELS, PROVIDERS, get_provider
 from .router import DEFAULT_ALIASES, STRATEGIES, RouteError, Router, month_start
+from .signins import CLIS, SignInError, SignIns
 
 log = logging.getLogger("switchyard")
 STATIC = Path(__file__).parent / "static"
@@ -78,6 +80,7 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
     box = SecretBox(settings.data_dir, settings.master_key)
     oauth = OAuthManager(db, box, settings)
     router = Router(db)
+    signins = SignIns(db, box, settings)
     first_run = bootstrap(db, settings)
     state: dict[str, Any] = {}
 
@@ -89,10 +92,13 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
         )
         state["client"] = client
         state["engine"] = Engine(db, router, oauth, client, settings.log_prompts)
+        db.set_setting("local_url", settings.local_url)  # `switchyard run` finds the router with this
+        signins.refresh_launchers()
         banner(settings, first_run)
         task = asyncio.create_task(_warm_catalog())
         yield
         task.cancel()
+        signins.close()
         await client.aclose()
         db.close()
 
@@ -109,6 +115,7 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
     app.state.settings = settings
     app.state.oauth = oauth
     app.state.router = router
+    app.state.signins = signins
     app.state.first_run = first_run
 
     def engine() -> Engine:
@@ -242,7 +249,7 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
         return data
 
     # ------------------------------------- bring your own subscription
-    passthrough.mount(app, db, lambda: state["client"], check_router_key)
+    passthrough.mount(app, db, lambda: state["client"], check_router_key, signins.record_usage)
 
     # --------------------------------------------------------------- health
     @app.get("/health")
@@ -465,6 +472,73 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
         if not b.get("client_id"):
             raise HTTPException(400, "client_id is required.")
         oauth.set_client_config(provider, b["client_id"], b.get("client_secret", ""))
+        return {"ok": True}
+
+    # ------------------------------------ Claude / ChatGPT sign-in profiles
+    def _signin(signin_id: int) -> dict:
+        return signins.by_id(signin_id) or _404()
+
+    async def _signin_view(row: dict) -> dict:
+        cli = CLIS[row["cli"]]
+        stats = db.one("SELECT COUNT(*) n, COALESCE(SUM(prompt_tokens+completion_tokens),0) t, MAX(ts) last "
+                       "FROM requests WHERE router_key_id=? AND ts>=?", (row["router_key_id"], month_start()))
+        return {"id": row["id"], "cli": row["cli"], "label": row["label"], "name": cli.name, "client": cli.client,
+                "color": cli.color, "launcher": str(signins.launcher(row)), "month_requests": stats["n"],
+                "month_tokens": stats["t"], "last_used_at": stats["last"],
+                "usage": signins.usage(row), "near_limit": bool(signins.near_limit(row)),
+                **await asyncio.to_thread(signins.status, row)}
+
+    @app.get("/api/signins")
+    async def list_signins(request: Request):
+        require_admin(request)
+        rows = await asyncio.gather(*(_signin_view(r) for r in signins.list()))
+        return {"clis": [{"id": c.id, "name": c.name, "client": c.client, "color": c.color, "install": c.install,
+                          "installed": bool(shutil.which(c.binary))} for c in CLIS.values()], "signins": rows}
+
+    @app.get("/api/plan-warnings")
+    async def plan_warnings(request: Request):
+        require_admin(request)
+        return signins.warnings()
+
+    @app.post("/api/signins")
+    async def start_signin(request: Request):
+        """Create (or reuse) a profile and start the official CLI's own sign-in in it."""
+        require_admin(request)
+        b = await request.json()
+        try:
+            row = signins.ensure(str(b.get("cli", "")), str(b.get("label", "")))
+            await asyncio.to_thread(signins.start_login, row)
+        except (SignInError, OSError) as e:
+            raise HTTPException(400, str(e)) from e
+        return {"id": row["id"]}
+
+    @app.get("/api/signins/{signin_id}/login")
+    async def signin_progress(signin_id: int, request: Request):
+        require_admin(request)
+        return signins.login_view(_signin(signin_id))
+
+    @app.post("/api/signins/{signin_id}/code")
+    async def signin_code(signin_id: int, request: Request):
+        require_admin(request)
+        try:
+            signins.submit_code(_signin(signin_id), str((await request.json()).get("code", "")))
+        except SignInError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"ok": True}
+
+    @app.delete("/api/signins/{signin_id}/login")
+    async def cancel_signin(signin_id: int, request: Request):
+        require_admin(request)
+        await asyncio.to_thread(signins.cancel_login, _signin(signin_id))
+        return {"ok": True}
+
+    @app.delete("/api/signins/{signin_id}")
+    async def remove_signin(signin_id: int, request: Request):
+        require_admin(request)
+        try:
+            await asyncio.to_thread(signins.remove, _signin(signin_id))
+        except SignInError as e:
+            raise HTTPException(409, str(e)) from e
         return {"ok": True}
 
     # ------------------------------------------------------------ router keys

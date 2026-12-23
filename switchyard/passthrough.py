@@ -12,7 +12,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import time
-from typing import Callable
+from typing import Callable, Mapping
 
 import httpx
 from fastapi import FastAPI, Request
@@ -88,7 +88,8 @@ def _error(status: int, message: str) -> JSONResponse:
 
 
 def mount(app: FastAPI, db: Database, client: Callable[[], httpx.AsyncClient],
-          check_key: Callable[[str], dict]) -> None:
+          check_key: Callable[[str], dict],
+          on_usage: Callable[[int, str, Mapping[str, str]], None]) -> None:
     async def forward(name: str, path: str, request: Request) -> Response:
         target = TARGETS[name]
         if not any(fnmatch.fnmatchcase(path, p) for p in target.routes) or ".." in path:
@@ -119,13 +120,15 @@ def mount(app: FastAPI, db: Database, client: Callable[[], httpx.AsyncClient],
         if request.url.query:
             url += f"?{request.url.query}"
 
+        signin = db.one("SELECT label FROM signins WHERE router_key_id=?", (key_row["id"],))
+        account_label = signin["label"] if signin else "subscription"
         t0 = time.time()
 
         def record(status: int, meter: _UsageMeter | None = None, error: str | None = None) -> None:
             if request.method != "POST" or path.endswith("count_tokens"):
                 return
             db.log_request(
-                router_key_id=key_row["id"], account_id=None, account_label="subscription",
+                router_key_id=key_row["id"], account_id=None, account_label=account_label,
                 provider=target.provider, requested_model=model or None, model=model or None,
                 route_reason=f"passthrough ({target.client_name})", endpoint=path, stream=int(streaming),
                 prompt_tokens=meter.prompt if meter else 0, completion_tokens=meter.completion if meter else 0,
@@ -140,6 +143,7 @@ def mount(app: FastAPI, db: Database, client: Callable[[], httpx.AsyncClient],
             record(502, error=type(exc).__name__)
             return _error(502, f"Could not reach {target.provider}: {type(exc).__name__}")
 
+        on_usage(key_row["id"], target.provider, upstream.headers)
         meter = _UsageMeter(sse="text/event-stream" in upstream.headers.get("content-type", ""))
 
         async def relay():
