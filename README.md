@@ -6,7 +6,8 @@ Switchyard is a self-hosted AI router. You connect the AI accounts you already p
 
 - 🔀 **Merged accounts**: two OpenAI accounts? They become one pool for `openai/gpt-5`, with failover between them.
 - 🔑 **Sign in instead of pasting keys** wherever the provider officially allows it (OpenRouter, Hugging Face, Google Gemini).
-- 🎫 **Bring your own subscription**: Claude Code and Codex can run through Switchyard on your Claude or ChatGPT plan.
+- 🎫 **Bring your own subscriptions**: sign in to several Claude and ChatGPT plans from the dashboard and start Claude Code or Codex on whichever one you pick, with a warning at 95% of a limit.
+- 🖥️ **Claude Desktop tools**: check plan usage and ask your other models from the desktop app.
 - 🧠 **Auto router**: send `model: "auto"` and it picks fast / balanced / smart / code / vision / long-context per request, from the models you actually have.
 - 🛟 **Fallbacks**: rate limited, out of credit, provider down, bad token? It quietly moves on to the next account or model. Only failures *before* the first byte, so streams never get spliced.
 - 💸 **Per-account spend tracking + budgets**: cap the business account at $50/month and it stops being used at $50.
@@ -106,7 +107,66 @@ Every account gets a **label** (`personal`, `business`, …), optional **tags**,
 
 ### Bring your own subscription
 
-Same idea as OpenRouter's [bring your own subscription](https://openrouter.ai/docs/cookbook/coding-agents/bring-your-own-subscription). The router does **not** sign in to your account. Claude Code or Codex signs in as usual and sends its own token; the router forwards it to the provider, so the request counts against your plan. Switchyard never stores or logs the token.
+#### Sign in to several Claude and ChatGPT accounts
+
+You need [Claude Code](https://code.claude.com/docs/en/setup) and/or Codex installed on the machine that runs Switchyard, because they do the signing in:
+
+```sh
+npm install -g @anthropic-ai/claude-code @openai/codex
+```
+
+**Dashboard:** Accounts → **Sign in with Claude** or **Sign in with ChatGPT** → name it (`personal`, `work`) → approve in the browser. Do it again for the next account.
+
+> For the second account of the same kind, open the sign-in link in a **private window**. Your normal browser is still signed in to the first account and would connect that one twice.
+
+**Terminal:**
+
+```sh
+switchyard signin claude personal
+switchyard signin claude work
+switchyard signin chatgpt personal
+switchyard signin chatgpt work
+switchyard signins                   # who is signed in, and how much of each plan is used
+switchyard test-subscriptions        # one tiny real message on each
+```
+
+Start a session on the account you want (Switchyard must be running). Anything after the name goes to the CLI:
+
+```sh
+switchyard run claude work
+switchyard run chatgpt personal exec "explain this repo"
+```
+
+The dashboard also shows a start command for each account that works from any folder.
+
+**Swap accounts mid-project.** Both accounts stay signed in, so there's nothing to log in to again. Close your session, then in the same folder:
+
+```sh
+switchyard switch                    # shows your accounts and their usage, you pick
+switchyard switch claude personal    # or name it
+```
+
+The new session opens in that folder with the conversation so far: your messages, the replies and a one-line note per tool call, cut to about 15,000 tokens (your first message and the newest part are kept). It reads that, sums up where you are and waits for you. This also works between Claude and ChatGPT. It is a text handoff, not the original session, so tool output and undo history stay behind. The other account gets to see that conversation, so think twice between work and personal.
+
+It finds sessions started with `switchyard run` (or the start commands in the dashboard), not ones from plain `claude` or `codex`.
+
+How it works: each account gets its own config folder in `data/profiles/`, the method Claude Code [documents](https://code.claude.com/docs/en/authentication) for several accounts. The official CLI signs in and keeps the token; Switchyard doesn't read or store it. Each profile starts fresh, so settings from your normal `~/.claude` or `~/.codex` don't carry over. Signing out deletes the profile, including its session history.
+
+**The 95% warning.** Claude and ChatGPT report plan usage with every answer. At 95% of a limit, the dashboard and `switchyard run` tell you. Switchyard does **not** switch accounts for you: automatically rotating plans to get around limits breaks OpenAI's terms, and Anthropic's limits assume ordinary individual use. Automatic failover is for your API-key accounts.
+
+Not available in Docker, since the container has no browser or CLIs. Use the manual setup below there.
+
+#### Claude Desktop
+
+```sh
+switchyard desktop install
+```
+
+Then quit Claude Desktop completely and reopen it. It stays signed in as usual and gets three tools: `plan_usage`, `list_models` and `ask_model` (sends a prompt to any model on your **API accounts**, which costs API credit). Undo with `switchyard desktop uninstall`. Your chats in Claude Desktop itself don't go through Switchyard.
+
+#### Manual setup, one account
+
+Same idea as OpenRouter's [bring your own subscription](https://openrouter.ai/docs/cookbook/coding-agents/bring-your-own-subscription). The router does **not** hold your sign-in. Claude Code or Codex signs in as usual and sends its own token; the router forwards it to the provider, so the request counts against your plan. Switchyard never stores or logs the token.
 
 The router key goes in `x-api-key`, because `Authorization` already carries your sign-in.
 
@@ -148,7 +208,7 @@ With the downloaded exe: `.\switchyard-windows-x64.exe test-subscriptions`.
 
 What you get: the request log with token counts, router key limits (requests per minute, allowed models) and revocable keys. Cost shows as $0 because your plan pays.
 
-What you don't get: auto routing, failover or pooling for these requests. When your plan hits its limit, you see the provider's limit message.
+What you don't get: auto routing, failover or pooling for these requests, and they can't be used through `/v1` by other apps. When your plan hits its limit, you see the provider's limit message.
 
 **Read before sharing your server:** this is for your own subscription on your own machine. Anthropic [says](https://code.claude.com/docs/en/legal-and-compliance) third parties may not route requests through Pro or Max credentials on behalf of their users, or intermediate their session tokens. Claude Code [documents](https://code.claude.com/docs/en/llm-gateway) sending a subscription login through a gateway, but don't host this for other people, and it's your account at risk if a provider disagrees.
 
@@ -350,7 +410,13 @@ And per request: `#personal/auto` or `@business/openai/gpt-5`. The dashboard sho
 ```
 switchyard serve [--host H] [--port P]          run the router + dashboard
 switchyard providers                            every provider and how it connects
-switchyard test-subscriptions                   try your Claude Code / Codex sign-in through the router
+switchyard signin <claude|chatgpt> <label>      sign in to one more Claude or ChatGPT account
+switchyard signins                              list them with status, plan usage and start command
+switchyard run <claude|chatgpt> <label> [...]   start Claude Code / Codex on that account
+switchyard switch [<claude|chatgpt> <label>]     carry this folder's conversation over to another account
+switchyard signout <claude|chatgpt> <label>     sign out and delete that profile
+switchyard desktop <install|uninstall>          add or remove the Claude Desktop tools
+switchyard test-subscriptions                   try every Claude / ChatGPT sign-in through the router
 switchyard connect <openrouter|huggingface|google> [--label L] [--tags T] [--priority N]
                    [--budget USD] [--project-id P] [--headless]
 switchyard add-key <provider> [--label] [--tags] [--priority] [--budget] [--base-url] [--key]
@@ -392,7 +458,7 @@ OpenAI-compatible (router key auth, `Authorization: Bearer sy-…` or `x-api-key
 
 Subscription passthrough (router key in `x-api-key`, your sign-in in `Authorization`): `/anthropic/v1/*` and `/codex/*`.
 
-Admin (dashboard session cookie): `/api/login`, `/api/accounts` (CRUD, `/models` test), `/api/oauth/{provider}/start`, `/api/oauth/complete`, `/oauth/{provider}/callback`, `/api/oauth-clients/{provider}`, `/api/keys`, `/api/usage`, `/api/requests`, `/api/settings`, `/api/route`, `/api/playground`, `/api/password`. Interactive docs at `/docs`.
+Admin (dashboard session cookie): `/api/login`, `/api/accounts` (CRUD, `/models` test), `/api/oauth/{provider}/start`, `/api/oauth/complete`, `/oauth/{provider}/callback`, `/api/oauth-clients/{provider}`, `/api/signins`, `/api/plan-warnings`, `/api/keys`, `/api/usage`, `/api/requests`, `/api/settings`, `/api/route`, `/api/playground`, `/api/password`. Interactive docs at `/docs`.
 
 Gemini note: Gemini is reached through its **native** API (so OAuth tokens work), with full translation: system prompts, multi-turn, images (data URLs and http URLs), tools / function calling incl. tool results, `tool_choice`, JSON mode + JSON schema, `reasoning_effort` → thinking budget, streaming and usage.
 
@@ -441,6 +507,8 @@ Costs: OpenRouter reports exact cost per request (marked exact). Everything else
 | Hugging Face: "redirect_uri mismatch" | Register exactly `http://localhost/oauth/huggingface/callback` (no port), and open the dashboard via `localhost`, not `127.0.0.1` |
 | Google: "redirect_uri mismatch" | Use a **Desktop app** client for localhost, or the CLI `switchyard connect google`. For a domain use a Web client with the exact callback URL |
 | Google sign-in stops working after a week | Testing-mode refresh tokens expire after ~7 days. Sign in again, publish the OAuth app, or use an AI Studio key |
+| Both Claude (or ChatGPT) sign-ins show the same account | The browser reused the first login. Sign out of one, sign in again with the link in a private window |
+| `Switchyard is not running` | Start the router first, then `switchyard run …` |
 | Ollama from Docker | Base URL `http://host.docker.internal:11434/v1` |
 | A model you know exists isn't listed | Accounts → Test (re-lists models), or request it exactly as `provider/model`, which is tried even if not listed |
 
@@ -453,7 +521,7 @@ pip install -e ".[dev]"
 pytest -q
 ```
 
-The test suite (29 tests) runs entirely against a fake internet (`tests/fake_upstream.py`): every provider, every sign-in flow, failover, budgets, streaming, Gemini translation, encryption. Nothing real is called and nothing is spent.
+The test suite (44 tests) runs entirely against a fake internet (`tests/fake_upstream.py`): every provider, every sign-in flow, failover, budgets, streaming, Gemini translation, encryption. Nothing real is called and nothing is spent.
 
 Project layout:
 
@@ -461,6 +529,9 @@ Project layout:
 switchyard/
   app.py          FastAPI: /v1, admin API, sign-in callbacks, dashboard
   passthrough.py  forwards Claude Code / Codex requests with their own sign-in
+  signins.py      Claude / ChatGPT sign-in profiles: login, status, usage, launching
+  handoff.py      turns the last session in a folder into text for another account
+  desktop.py      MCP server and installer for Claude Desktop
   engine.py       runs a route plan: fallbacks, token refresh, cooldowns, usage logging
   router.py       model name → ordered (account, model) attempts; strategies; aliases
   autoroute.py    request classifier + tier patterns

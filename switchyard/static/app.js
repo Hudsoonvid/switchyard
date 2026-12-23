@@ -70,6 +70,11 @@ async function boot() {
 }
 
 async function health() {
+  api("/api/plan-warnings").then((w) => {
+    let el = $("#plan-warn");
+    if (!el) { el = document.createElement("div"); el.id = "plan-warn"; $("#banner").after(el); }
+    el.innerHTML = w.map((t) => `<div class="note warn" style="margin-bottom:12px">${esc(t)} Pick another account under <a href="#accounts">Accounts</a> when you want to switch.</div>`).join("");
+  }).catch(() => {});
   try {
     const h = await fetch("/health").then((r) => r.json());
     $("#health").innerHTML = `<span class="dot" style="background:var(--good)"></span> v${esc(h.version)} · ${h.accounts} account${h.accounts === 1 ? "" : "s"}` +
@@ -95,13 +100,13 @@ async function overview() {
   const [u, accs] = await Promise.all([api("/api/usage?days=30"), api("/api/accounts")]);
   const t = u.totals;
   const v = $("#view");
-  if (!accs.length) {
+  if (!accs.length && !t.requests) {
     v.innerHTML = `<div class="head"><div><h1>Welcome to the yard</h1><p class="muted">Connect your first account and everything lights up.</p></div></div>
       <div class="card empty"><div class="big">🚂</div><p>No accounts yet.</p><a class="btn primary" href="#accounts">Connect an account</a></div>`;
     return;
   }
   v.innerHTML = `
-    <div class="head"><div><h1>Overview</h1><p class="muted">Last 30 days across all ${accs.length} accounts</p></div>
+    <div class="head"><div><h1>Overview</h1><p class="muted">Last 30 days across everything you connected</p></div>
       <a class="btn" href="#playground">Try a prompt</a></div>
     <div class="grid g5">
       ${stat("Requests", num(t.requests), "#7cc8ff")}
@@ -183,6 +188,7 @@ function roundRect(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.roundRect ? ctx.ro
 
 /* -------------------------------------------------------------- accounts */
 async function accounts(params) {
+  const si = await api("/api/signins");
   S.accounts = await api("/api/accounts");
   const now = Date.now() / 1000;
   const v = $("#view");
@@ -192,10 +198,21 @@ async function accounts(params) {
     <div class="grid g3" id="acct-grid">
       ${S.accounts.map((a) => acctCard(a, now)).join("") || `<div class="card empty" style="grid-column:1/-1"><div class="big">🔌</div><p>No accounts yet. Hit <b>Connect an account</b>.</p></div>`}
     </div>
+    <div class="head" style="margin-top:30px"><div><h2>Claude and ChatGPT plans</h2><p class="muted">Sign in to as many of your own accounts as you like. You choose which one to use each time you start; Switchyard never swaps accounts when one hits its limit.</p></div></div>
+    ${si.signins.length > 1 ? `<div class="card" style="margin-bottom:16px"><b>Swap accounts without losing your place</b><p class="muted small">Close your session, run this in the same folder, and pick an account. It gets the conversation so far. No new sign-in needed.</p><pre style="white-space:pre-wrap;word-break:break-all;padding-right:76px">${esc(shellPath(si.switcher))}${copyBtn(shellPath(si.switcher))}</pre></div>` : ""}
+    <div class="grid g3">${si.signins.map(signinCard).join("")}</div>
+    <div class="row" style="margin-top:12px">${si.clis.map((c) => `<button class="signin" style="background:${c.color}" data-signin="${c.id}">Sign in with ${esc(c.name)} →</button>`).join("")}</div>
     <h2 style="margin-top:30px">Connect something</h2>
     <div class="tiles">${S.providers.map(providerTile).join("")}</div>`;
   $("#add").onclick = () => window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
   $$(".tile").forEach((t) => (t.onclick = () => connectModal(t.dataset.p)));
+  $$("[data-signin]").forEach((b) => (b.onclick = () => signinModal(si.clis.find((c) => c.id === b.dataset.signin), si.signins)));
+  $$("[data-again]").forEach((b) => (b.onclick = () => { const x = si.signins.find((s) => s.id === +b.dataset.again); startSignin(x.cli, x.label); }));
+  $$("[data-signout]").forEach((b) => (b.onclick = async () => {
+    const x = si.signins.find((s) => s.id === +b.dataset.signout);
+    if (!confirm(`Sign out of ${x.name} (${x.label})? This also deletes that profile's settings and session history.`)) return;
+    try { await api(`/api/signins/${x.id}`, { method: "DELETE" }); accounts(new URLSearchParams()); } catch (e) { toast(e.message, "bad"); }
+  }));
   $$("[data-act]").forEach((b) => (b.onclick = () => acctAction(b.dataset.act, +b.dataset.id)));
   if (params.get("connected")) { toast("Account connected 🎉 discovering models…", "good"); history.replaceState(null, "", "#accounts"); setTimeout(() => accounts(new URLSearchParams()), 2500); }
 }
@@ -221,6 +238,68 @@ function acctCard(a, now) {
       ${cooling ? `<button class="btn small" data-act="uncool" data-id="${a.id}">Clear cooldown</button>` : ""}
       <button class="btn small danger" data-act="remove" data-id="${a.id}">Remove</button>
     </div></div>`;
+}
+
+// PowerShell needs & in front of a quoted path
+const shellPath = (p) => /[\s()&']/.test(p) ? (p.endsWith(".cmd") ? `& "${p}"` : `"${p}"`) : p;
+function signinCard(s) {
+  const status = s.signed_in ? `<span class="chip on">signed in</span>` : `<span class="chip err">signed out</span>`;
+  const cmd = shellPath(s.launcher);
+  return `<div class="card acct">
+    <div class="stripe" style="background:${s.color}"></div>
+    <div class="top"><div><div class="name">${esc(s.label)}</div><div class="muted small">${esc(s.name)}${s.identity ? " · " + esc(s.identity) : ""}</div></div>${status}</div>
+    <div class="nums"><div><b>${num(s.month_requests)}</b><span>requests</span></div><div><b>${num(s.month_tokens)}</b><span>tokens</span></div><div><b>${ago(s.last_used_at)}</b><span>last used</span></div></div>
+    ${s.usage.map((w) => `<div class="small ${s.near_limit && w.percent >= 95 ? "warn" : "muted"}" style="margin:6px 0 4px">${esc(w.name)} limit: ${Math.round(w.percent)}% used</div><div class="bar"><i style="width:${Math.min(100, w.percent)}%"></i></div>`).join("")}
+    ${s.problem ? `<div class="note">${esc(s.problem)}</div>` : ""}
+    <div class="small muted">Start ${esc(s.client)} on this account:</div><pre style="white-space:pre-wrap;word-break:break-all;padding-right:76px">${esc(cmd)}${copyBtn(cmd)}</pre>
+    <div class="actions"><button class="btn small" data-again="${s.id}">Sign in again</button>
+      <button class="btn small danger" data-signout="${s.id}">Sign out</button></div></div>`;
+}
+
+function signinModal(c, existing) {
+  if (!c.installed) {
+    return modal(`<h2>Install ${esc(c.client)} first</h2><p class="muted">${esc(c.client)} does the signing in, and it isn't installed on the machine running Switchyard. Run this there, restart Switchyard, then come back:</p><pre>${esc(c.install)}${copyBtn(c.install)}</pre><button class="btn" onclick="closeModal()">Close</button>`);
+  }
+  const taken = existing.filter((s) => s.cli === c.id).map((s) => s.label);
+  const label = ["personal", "work"].find((l) => !taken.includes(l)) || `account-${taken.length + 1}`;
+  modal(`<h2>Sign in with ${esc(c.name)}</h2><form class="form" id="sif"><label>Name this account<input name="label" value="${label}" required maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9_\\-]*" title="letters, numbers, - and _"></label>
+    <button class="signin" style="background:${c.color}">Sign in with ${esc(c.name)} →</button></form>`, (card) => {
+    $("#sif", card).onsubmit = (e) => {
+      e.preventDefault();
+      const name = formData(e.target).label.trim().toLowerCase();
+      if (taken.includes(name)) return toast(`You already have a ${c.name} account called ${name}`, "bad");
+      startSignin(c.id, name);
+    };
+  });
+}
+
+async function startSignin(cli, label) {
+  let id;
+  try { ({ id } = await api("/api/signins", { body: { cli, label } })); } catch (e) { return toast(e.message, "bad"); }
+  modal(`<h2>Finish signing in: ${esc(label)}</h2><p class="muted">A sign-in page should have opened in your browser.</p>
+    <div class="note warn">Adding a second account? Your browser is probably still signed in to the first one. Close that page, then copy this link into a private window.</div>
+    <div id="si-link"><p class="muted">Waiting for the link…</p></div>
+    ${cli === "claude" ? `<form class="form" id="si-code" style="margin-top:12px"><label>Got a code instead of "you're signed in"? Paste it here<input name="code" autocomplete="off" required></label><button class="btn">Submit code</button></form>` : `<p class="small muted">Open the link on the computer running Switchyard.</p>`}
+    <button class="btn ghost" id="si-cancel" style="margin-top:12px">Cancel</button>`, (card) => {
+    const link = $("#si-link", card);
+    const open = () => link.isConnected && !$("#modal").classList.contains("hidden");
+    const cancel = () => api(`/api/signins/${id}/login`, { method: "DELETE" }).catch(() => {});
+    const refresh = () => { if (location.hash.startsWith("#accounts")) accounts(new URLSearchParams()); };
+    let shown = "";
+    $("#si-cancel", card).onclick = closeModal;
+    const cf = $("#si-code", card);
+    cf && (cf.onsubmit = async (e) => { e.preventDefault(); try { await api(`/api/signins/${id}/code`, { body: formData(cf) }); toast("Code sent, checking…"); } catch (err) { toast(err.message, "bad"); } });
+    const poll = async () => {
+      if (!open()) { await cancel(); return refresh(); }
+      let r;
+      try { r = await api(`/api/signins/${id}/login`); } catch { return setTimeout(poll, 2000); }
+      if (r.state === "done") { if (open()) closeModal(); toast(`Signed in: ${label}`, "good"); return refresh(); }
+      if (r.state === "failed") { link.innerHTML = `<div class="note bad">${esc(r.error)}</div>`; return refresh(); }
+      if (r.url && r.url !== shown) { shown = r.url; link.innerHTML = `<pre>${esc(r.url)}${copyBtn(r.url)}</pre>`; }
+      setTimeout(poll, 1000);
+    };
+    poll();
+  });
 }
 
 function providerTile(p) {
@@ -434,7 +513,7 @@ async function apps() {
       ${snip("JavaScript / Node", `import OpenAI from "openai";\n\nconst client = new OpenAI({ baseURL: "${base}", apiKey: "sy-YOUR-ROUTER-KEY" });\nconst r = await client.chat.completions.create({\n  model: "auto:smart",\n  messages: [{ role: "user", content: "yo" }],\n});\nconsole.log(r.choices[0].message.content);`)}
       ${snip("Environment variables (most tools read these)", `OPENAI_BASE_URL=${base}\nOPENAI_API_BASE=${base}\nOPENAI_API_KEY=sy-YOUR-ROUTER-KEY`)}
     </div>
-    <div class="head" style="margin-top:24px"><div><h2>Use your own Claude or ChatGPT subscription</h2><p class="muted">Sign in inside Claude Code or Codex as usual. Switchyard forwards that sign-in to the provider and never stores it. Only for your own subscription.</p></div></div>
+    <div class="head" style="margin-top:24px"><div><h2>Use your own Claude or ChatGPT subscription</h2><p class="muted">The easy way: sign in under <a href="#accounts">Accounts</a>, as many accounts as you own, and use the start command shown there. Or set one up by hand below. Switchyard forwards that sign-in to the provider and never stores it. Only for your own subscription.</p></div></div>
     <div class="grid g2">
       ${snip("Claude Code: ~/.claude/settings.json, then /login", JSON.stringify({ env: { ANTHROPIC_BASE_URL: `${S.me.base_url}/anthropic`, ANTHROPIC_CUSTOM_HEADERS: "x-api-key: sy-YOUR-ROUTER-KEY" } }, null, 2))}
       ${snip("Codex: ~/.codex/config.toml, after codex login", `model_provider = "switchyard"\n\n[model_providers.switchyard]\nname = "Switchyard"\nbase_url = "${S.me.base_url}/codex"\nwire_api = "responses"\nrequires_openai_auth = true\nhttp_headers = { "x-api-key" = "sy-YOUR-ROUTER-KEY" }`)}

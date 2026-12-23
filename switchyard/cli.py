@@ -2,6 +2,8 @@
 
     switchyard serve
     switchyard connect openrouter --label personal --tags personal
+    switchyard signin claude personal
+    switchyard run claude personal
     switchyard add-key openai --label business --tags business --budget 50
     switchyard accounts
     switchyard keys create laptop --tags personal
@@ -17,7 +19,10 @@ import asyncio
 import getpass
 import http.server
 import json
+import os
+import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -34,6 +39,7 @@ from .engine import AllFailed, Engine
 from .oauth import SIGN_IN_PROVIDERS, OAuthError, OAuthManager
 from .providers import AUTH_LABELS, PROVIDERS, get_provider
 from .router import RouteError, Router, month_start
+from .signins import CLIS, SignInError, SignIns
 
 C = {"dim": "\033[2m", "b": "\033[1m", "g": "\033[32m", "r": "\033[31m", "y": "\033[33m", "c": "\033[36m", "x": "\033[0m"}
 if not sys.stdout.isatty():
@@ -62,7 +68,6 @@ def cmd_serve(a):
     s = load_settings()
     host = a.host or s.host
     port = a.port or s.port
-    import os
     os.environ["SWITCHYARD_HOST"], os.environ["SWITCHYARD_PORT"] = host, str(port)
     uvicorn.run("switchyard.app:create_app", factory=True, host=host, port=port, log_level=a.log_level,
                 proxy_headers=True)
@@ -372,10 +377,154 @@ def cmd_doctor(a):
     sys.exit(0 if ok else 1)
 
 
+def cmd_signin(a):
+    s, db, box, _, _ = ctx()
+    signins = SignIns(db, box, s)
+    try:
+        row = signins.ensure(a.account, a.label)
+        cli = CLIS[row["cli"]]
+        print(f"{C['b']}Signing in to {cli.name} as '{row['label']}' with {cli.client}…{C['x']}")
+        print(f"{C['y']}Adding a second account? Your browser is still signed in to the first one. "
+              f"Open the link in a private window.{C['x']}\n")
+        ok = signins.login_here(row)
+    except SignInError as e:
+        print(f"{C['r']}{e}{C['x']}")
+        sys.exit(1)
+    if not ok:
+        print(f"\n{C['r']}Not signed in.{C['x']} Run the same command to try again.")
+        sys.exit(1)
+    print(f"\n{C['g']}Signed in.{C['x']} Start it from any folder with:\n  {signins.launcher(row)}")
+
+
+def cmd_signins(a):
+    s, db, box, _, _ = ctx()
+    signins = SignIns(db, box, s)
+    rows = []
+    for row in signins.list():
+        st = signins.status(row)
+        rows.append([row["cli"], row["label"], "signed in" if st["signed_in"] else (st["problem"] or "signed out"),
+                     st["identity"],
+                     ", ".join(f"{w['name']} {w['percent']:.0f}%" for w in signins.usage(row)) or "-",
+                     signins.launcher(row)])
+    if not rows:
+        print("No sign-ins yet. Try: switchyard signin claude personal")
+        return
+    table(rows, ["account", "label", "status", "who", "used", "start with"])
+
+
+def cmd_signout(a):
+    s, db, box, _, _ = ctx()
+    signins = SignIns(db, box, s)
+    row = signins.get(a.account, a.label)
+    if not row:
+        print("No such sign-in.")
+        sys.exit(1)
+    if not a.yes and input(f"Sign out of {a.account}/{row['label']} and delete its settings and session history? "
+                           "[y/N] ").lower() != "y":
+        return
+    try:
+        signins.remove(row)
+    except SignInError as e:
+        print(f"{C['r']}{e}{C['x']}")
+        sys.exit(1)
+    print("Signed out.")
+
+
+def cmd_run(a):
+    s, db, box, _, _ = ctx()
+    signins = SignIns(db, box, s)
+    row = signins.get(a.account, a.label)
+    if not row:
+        print(f"No {a.account} sign-in called '{a.label}'. Run: switchyard signin {a.account} {a.label}")
+        sys.exit(1)
+    _launch(s, db, signins, row, a.args[1:] if a.args[:1] == ["--"] else a.args)
+
+
+def cmd_switch(a):
+    """Carry the conversation in this folder over to another account that is already signed in."""
+    s, db, box, _, _ = ctx()
+    signins = SignIns(db, box, s)
+    rows, folder = signins.list(), os.getcwd()
+    current = signins.latest_session(folder)
+    if a.account:
+        row = signins.get(a.account, a.label or "")
+        if not row:
+            print(f"No such sign-in. You have: {', '.join(r['cli'] + ' ' + r['label'] for r in rows) or 'none'}")
+            sys.exit(1)
+    else:
+        if not rows:
+            print("No sign-ins yet. Try: switchyard signin claude personal")
+            sys.exit(1)
+        for n, r in enumerate(rows, 1):
+            used = ", ".join(f"{w['name']} {w['percent']:.0f}% used" for w in signins.usage(r))
+            here = "  (last used in this folder)" if current and current.account["id"] == r["id"] else ""
+            print(f"  {C['b']}{n}{C['x']}  {CLIS[r['cli']].name:<8} {r['label']:<14} {C['dim']}{used}{here}{C['x']}")
+        try:
+            choice = input("Continue on which account? ").strip()
+        except (EOFError, KeyboardInterrupt):
+            choice = ""
+        if not choice.isdecimal() or not 1 <= int(choice) <= len(rows):
+            print("Nothing changed.")
+            sys.exit(1)
+        row = rows[int(choice) - 1]
+    if current and current.account["id"] == row["id"]:
+        go_on = "--continue" if row["cli"] == "claude" else "resume --last"
+        print(f"The latest session in this folder is already on {row['cli']} {row['label']}. "
+              f"Reopen it with: switchyard run {row['cli']} {row['label']} {go_on}")
+        sys.exit(1)
+    args = []
+    if current:
+        args = signins.hand_over(current, row, folder)
+        old = current.account
+        print(f"{C['g']}Handing the conversation from {old['cli']} {old['label']} to {row['cli']} {row['label']}."
+              f"{C['x']}")
+    else:
+        print("No earlier session found in this folder, so this starts a new one.")
+    _launch(s, db, signins, row, args)
+
+
+def _launch(s, db, signins, row, args):
+    base = db.get_setting("local_url") or s.local_url
+    try:
+        httpx.get(f"{base}/health", timeout=5, trust_env=False).raise_for_status()
+    except httpx.HTTPError:
+        print(f"{C['r']}Switchyard is not running at {base}.{C['x']} Start it first (switchyard serve), then try again.")
+        sys.exit(1)
+    try:
+        cmd, env = signins.command(row, base, args)
+    except SignInError as e:
+        print(f"{C['r']}{e}{C['x']}")
+        sys.exit(1)
+    for warning in signins.warnings():
+        print(f"{C['y']}{warning}{C['x']}")
+    db.close()
+    signal.signal(signal.SIGINT, lambda *_: None)  # Ctrl+C belongs to the CLI, not to this wrapper
+    sys.exit(subprocess.run(cmd, env=env).returncode)
+
+
+def cmd_desktop(a):
+    from . import desktop
+
+    s, db, box, oauth, router = ctx()
+    signins = SignIns(db, box, s)
+    if a.action == "serve":
+        return desktop.Server(s, db, oauth, router, signins).serve()
+    try:
+        files = desktop.install(signins) if a.action == "install" else desktop.uninstall()
+    except (ValueError, OSError) as e:
+        print(f"{C['r']}{e}{C['x']}")
+        sys.exit(1)
+    for f in files:
+        print(f"Updated {f}")
+    print("Quit Claude Desktop completely and open it again." if files else "Nothing to remove.")
+
+
 def cmd_test_subscriptions(a):
     from . import subtest
 
-    sys.exit(subtest.run())
+    s, db, box, _, _ = ctx()
+    signins = SignIns(db, box, s)
+    sys.exit(subtest.run(profiles=[(CLIS[r["cli"]], r["label"], signins.home(r)) for r in signins.list()]))
 
 
 def cmd_providers(a):
@@ -400,8 +549,27 @@ def main(argv=None):
     sp.add_argument("--log-level", default="info")
     sp.set_defaults(fn=cmd_serve)
 
-    sub.add_parser("test-subscriptions", help="try your own Claude Code / Codex sign-in through the router"
+    sub.add_parser("test-subscriptions", help="try every Claude / ChatGPT sign-in through the router"
                    ).set_defaults(fn=cmd_test_subscriptions)
+    for name, fn, text in (("signin", cmd_signin, "sign in to a Claude or ChatGPT account (as many as you own)"),
+                           ("signout", cmd_signout, "sign out and delete that profile"),
+                           ("run", cmd_run, "start Claude Code or Codex on one of your sign-ins")):
+        sp = sub.add_parser(name, help=text)
+        sp.add_argument("account", choices=sorted(CLIS))
+        sp.add_argument("label", help="your name for it, e.g. personal or work")
+        if name == "signout":
+            sp.add_argument("-y", "--yes", action="store_true")
+        if name == "run":
+            sp.add_argument("args", nargs=argparse.REMAINDER, help="passed on to the CLI")
+        sp.set_defaults(fn=fn)
+    sp = sub.add_parser("desktop", help="add Switchyard's tools to the Claude Desktop app")
+    sp.add_argument("action", choices=["install", "uninstall", "serve"], help="serve is what Claude Desktop runs")
+    sp.set_defaults(fn=cmd_desktop)
+    sp = sub.add_parser("switch", help="carry the conversation in this folder over to another account")
+    sp.add_argument("account", nargs="?", choices=sorted(CLIS))
+    sp.add_argument("label", nargs="?")
+    sp.set_defaults(fn=cmd_switch)
+    sub.add_parser("signins", help="list Claude / ChatGPT sign-ins").set_defaults(fn=cmd_signins)
     sub.add_parser("accounts", help="list accounts").set_defaults(fn=cmd_accounts)
     sub.add_parser("providers", help="list providers and how each connects").set_defaults(fn=cmd_providers)
 
