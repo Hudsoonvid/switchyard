@@ -1,0 +1,38 @@
+# Builds and smoke-tests one standalone executable. Called by release.yml.
+name: build
+on:
+  workflow_call:
+    inputs:
+      os: { type: string, required: true }
+      file: { type: string, required: true }
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ${{ inputs.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install . "pyinstaller>=6.6"
+      - run: >
+          pyinstaller --onefile --name switchyard --paths .
+          --collect-data switchyard --collect-submodules switchyard --collect-submodules uvicorn
+          packaging/launcher.py
+      - name: Smoke test the executable
+        shell: bash
+        run: |
+          exe=dist/switchyard
+          [ -f "$exe.exe" ] && exe="$exe.exe"
+          mv "$exe" "dist/${{ inputs.file }}"
+          "dist/${{ inputs.file }}" --version
+          SWITCHYARD_PORT=4777 "dist/${{ inputs.file }}" serve &
+          for i in $(seq 60); do curl -sf http://127.0.0.1:4777/health && break; sleep 1; done
+          curl -sf http://127.0.0.1:4777/health
+          curl -sf http://127.0.0.1:4777/ > /dev/null
+          curl -sf http://127.0.0.1:4777/static/app.js > /dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.file }}
+          path: dist/${{ inputs.file }}
