@@ -65,12 +65,31 @@ def table(rows: list[list], headers: list[str]) -> None:
 def cmd_serve(a):
     import uvicorn
 
+    from . import updates
+    from .app import create_app
+
     s = load_settings()
     host = a.host or s.host
     port = a.port or s.port
     os.environ["SWITCHYARD_HOST"], os.environ["SWITCHYARD_PORT"] = host, str(port)
-    uvicorn.run("switchyard.app:create_app", factory=True, host=host, port=port, log_level=a.log_level,
-                proxy_headers=True)
+    app = create_app()
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level=a.log_level, proxy_headers=True))
+    restart = []
+
+    def stop_and_restart():
+        restart.append(True)
+        server.config.timeout_graceful_shutdown = 5
+        server.should_exit = True
+
+    app.state.restart = stop_and_restart  # the dashboard's update button
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    if restart:
+        updates.restart(["serve", "--host", host, "--port", str(port), "--log-level", a.log_level])
+    if not server.started:
+        sys.exit(3)  # for example, the port is taken
 
 
 def cmd_accounts(a):

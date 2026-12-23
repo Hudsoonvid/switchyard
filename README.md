@@ -54,6 +54,8 @@ Pick one. They all end with the dashboard at **http://localhost:4000**.
 
 Get the file for your system from the [latest release](https://github.com/Hudsoonvid/switchyard/releases/latest). On Windows, double-click `switchyard-windows-x64.exe`: it starts the router and opens the dashboard. Data is saved in `switchyard-data` next to the file. The exe is not code-signed, so Windows SmartScreen may warn you (**More info → Run anyway**). `SHA256SUMS.txt` in the release lets you check the download.
 
+The app keeps itself up to date: each time you start it, it looks for a newer release here, checks the download against `SHA256SUMS.txt` and starts the new version. If a release comes out while it is running, the sidebar shows an **Update** button (it restarts Switchyard, so it waits for you). No internet, or a failed download? It just starts the version you have. The `start` scripts do the same for a git clone on `main`, with a fast-forward `git pull`. Set `SWITCHYARD_AUTO_UPDATE=0` to turn all of this off.
+
 **Terminal (macOS / Linux)**
 ```sh
 ./start.sh
@@ -477,6 +479,7 @@ Everything is optional. Copy `.env.example` to `.env`.
 | `SWITCHYARD_ADMIN_PASSWORD` | generated | fixed dashboard password |
 | `SWITCHYARD_MASTER_KEY` | generated file | encryption key for stored secrets (any passphrase works) |
 | `SWITCHYARD_TIMEOUT` | `120` | upstream request timeout, seconds |
+| `SWITCHYARD_AUTO_UPDATE` | `1` | `0` stops update checks and automatic updates |
 | `SWITCHYARD_LOG_PROMPTS` | `0` | store first 300 chars of prompts in the log |
 | `HF_OAUTH_CLIENT_ID` / `_SECRET` | | instead of pasting in the dashboard |
 | `GOOGLE_OAUTH_CLIENT_ID` / `_SECRET` | | instead of pasting in the dashboard |
@@ -521,7 +524,7 @@ pip install -e ".[dev]"
 pytest -q
 ```
 
-The test suite (45 tests) runs entirely against a fake internet (`tests/fake_upstream.py`): every provider, every sign-in flow, failover, budgets, streaming, Gemini translation, encryption. Nothing real is called and nothing is spent.
+The test suite (53 tests) runs entirely against a fake internet (`tests/fake_upstream.py`): every provider, every sign-in flow, failover, budgets, streaming, Gemini translation, encryption. Nothing real is called and nothing is spent.
 
 Project layout:
 
@@ -531,6 +534,7 @@ switchyard/
   passthrough.py  forwards Claude Code / Codex requests with their own sign-in
   signins.py      Claude / ChatGPT sign-in profiles: login, status, usage, launching
   handoff.py      turns the last session in a folder into text for another account
+  updates.py      checks GitHub for a newer release and swaps the app's file
   desktop.py      MCP server and installer for Claude Desktop
   engine.py       runs a route plan: fallbacks, token refresh, cooldowns, usage logging
   router.py       model name → ordered (account, model) attempts; strategies; aliases

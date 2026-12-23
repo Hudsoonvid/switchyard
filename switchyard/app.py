@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, autoroute, passthrough
+from . import __version__, autoroute, passthrough, updates
 from .config import Settings, load_settings
 from .crypto import SecretBox, hash_password, hash_token, mask, new_router_key, verify_password
 from .db import Database
@@ -117,6 +117,7 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
     app.state.router = router
     app.state.signins = signins
     app.state.first_run = first_run
+    app.state.internals = state
 
     def engine() -> Engine:
         return state["engine"]
@@ -282,6 +283,48 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
         require_admin(request)
         return {"ok": True, "version": __version__, "base_url": settings.base_url,
                 "first_run": bool((settings.data_dir / "FIRST_RUN.txt").exists())}
+
+    @app.get("/api/update")
+    async def update_info(request: Request):
+        """Is there a newer release? Asks GitHub at most every few hours."""
+        require_admin(request)
+        if not updates.enabled():
+            return {"version": None}
+        seen = state.get("update")
+        if not seen or time.time() - seen["at"] > updates.CHECK_EVERY:
+            seen = state["update"] = {"at": time.time(), "version": None, "sums": {}}
+            try:
+                version, sums = updates.parse(
+                    await state["client"].get(updates.SUMS_URL, follow_redirects=True, timeout=10))
+                if updates.newer(version):
+                    seen.update(version=version, sums=sums)
+                    if updates.can_install() and updates.file_name() not in sums:
+                        seen.update(version=None, at=time.time() - updates.CHECK_EVERY + 600)  # still being built
+            except (httpx.HTTPError, updates.UpdateError) as exc:
+                log.info("update check failed: %s", exc)
+        return {"version": seen["version"], "can_install": updates.can_install(),
+                "url": f"{updates.RELEASES}/latest"}
+
+    @app.post("/api/update")
+    async def update_now(request: Request):
+        require_admin(request)
+        found, restart = state.get("update") or {}, getattr(app.state, "restart", None)
+        if not found.get("version") or not updates.enabled() or not updates.can_install() or not restart:
+            raise HTTPException(400, "There is no update to install here.")
+        if state.get("updating"):
+            raise HTTPException(409, "Already updating.")
+        state["updating"] = True
+
+        def download():
+            with updates.http() as client:
+                updates.install(client, found["version"], found["sums"])
+        try:
+            await asyncio.to_thread(download)
+        except updates.UpdateError as exc:
+            state["updating"] = False
+            raise HTTPException(502, f"Could not update: {exc}")
+        asyncio.get_running_loop().call_later(0.5, restart)
+        return {"ok": True, "version": found["version"]}
 
     @app.get("/api/providers")
     async def providers(request: Request):
