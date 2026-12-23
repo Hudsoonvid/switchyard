@@ -442,7 +442,7 @@ switchyard doctor                               check DB, decryption, sign-in se
 
 ## Releasing
 
-Bump the version in `switchyard/__init__.py` and `pyproject.toml`, then merge to `main`. The `release` workflow builds Windows, Linux and macOS executables, smoke-tests them and publishes a GitHub release.
+Bump the version in `switchyard/__init__.py` and `pyproject.toml`, then merge to `main`. The `release` workflow builds and smoke-tests the executables. The release goes out once Windows and Linux are ready, usually within a few minutes. The macOS file is added to it when GitHub has a Mac free, which can take 15 minutes or more. If the macOS job gives up waiting, use **Re-run failed jobs** on that run.
 
 ---
 
